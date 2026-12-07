@@ -1,0 +1,21 @@
+[package]
+name = "dnslog-rs"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+dotenvy = "0.15"
+argon2 = { version = "0.5", features = ["std"] }
+rand = "0.9"
+
+# Argon2 在 debug 构建下极慢，单独开优化
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

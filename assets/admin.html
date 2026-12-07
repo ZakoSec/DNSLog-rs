@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Admin</title>
+<meta name="robots" content="noindex, nofollow">
+<script>
+(function () {
+  try {
+    var t = localStorage.getItem('theme');
+    if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', t);
+  } catch (e) {}
+})();
+</script>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f4f7fb;
+    --bg-glow: rgba(74, 144, 217, .12);
+    --card: #ffffff;
+    --text: #1d2a3a;
+    --muted: #74839a;
+    --primary: #3d7fd4;
+    --primary-strong: #2f6cb8;
+    --primary-soft: #e9f2fc;
+    --border: #e3e9f2;
+    --hairline: #eef2f8;
+    --accent: #a8d4f5;
+    --danger: #e05252;
+    --danger-strong: #c74343;
+    --code-bg: #f2f5f9;
+    --ring: rgba(61, 127, 212, .18);
+    --err-bg: #fdecea;
+    --err-text: #c0392b;
+    --shadow-sm: 0 1px 2px rgba(29, 42, 58, .05), 0 2px 10px rgba(29, 42, 58, .05);
+    --shadow: 0 1px 2px rgba(29, 42, 58, .05), 0 10px 32px rgba(29, 42, 58, .10);
+    --toast-bg: rgba(35, 48, 68, .94);
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0b0f17;
+    --bg-glow: rgba(64, 118, 200, .13);
+    --card: #131a26;
+    --text: #dde5f1;
+    --muted: #94a3b9;
+    --primary: #5c9fe6;
+    --primary-strong: #79b3f2;
+    --primary-soft: #1c2b43;
+    --border: #243044;
+    --hairline: #222d42;
+    --accent: #2e4a75;
+    --danger: #d95c5c;
+    --danger-strong: #e87474;
+    --code-bg: #0f1622;
+    --ring: rgba(92, 159, 230, .25);
+    --err-bg: #3a2326;
+    --err-text: #ef8080;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .25), 0 2px 10px rgba(0, 0, 0, .28);
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 32px rgba(0, 0, 0, .40);
+    --toast-bg: rgba(213, 226, 245, .96);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    background-image: radial-gradient(1100px 460px at 50% -8%, var(--bg-glow), transparent 70%);
+    background-attachment: fixed;
+    color: var(--text); min-height: 100vh;
+    transition: background-color .25s ease, color .25s ease;
+    -webkit-font-smoothing: antialiased;
+  }
+  .hidden { display: none !important; }
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border); border-radius: 8px;
+    border: 3px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  /* 主题切换 */
+  .theme-toggle {
+    position: fixed; top: 18px; right: 18px; z-index: 50;
+    width: 40px; height: 40px; border-radius: 12px;
+    border: 1px solid var(--border); background: var(--card); color: var(--text);
+    cursor: pointer; box-shadow: var(--shadow-sm);
+    display: flex; align-items: center; justify-content: center;
+    transition: transform .2s ease, border-color .2s ease, background-color .25s ease;
+  }
+  .theme-toggle:hover { border-color: var(--primary); transform: translateY(-2px); }
+  .theme-toggle svg { width: 17px; height: 17px; }
+  html[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
+  html[data-theme="light"] .theme-toggle .icon-sun { display: none; }
+
+  /* ============ 登录视图 ============ */
+  #loginWrap { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; }
+  .login-card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 16px; padding: 38px 32px; width: 352px;
+    box-shadow: var(--shadow); text-align: center;
+  }
+  .login-mark {
+    width: 44px; height: 44px; margin: 0 auto 14px; border-radius: 12px;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--primary-soft); color: var(--primary);
+    border: 1px solid var(--accent);
+  }
+  .login-mark svg { width: 22px; height: 22px; }
+  .login-card h1 { font-size: 17px; font-weight: 600; margin-bottom: 24px; }
+  .error {
+    background: var(--err-bg); color: var(--err-text); font-size: 13px;
+    padding: 9px 12px; border-radius: 8px; margin-bottom: 16px; text-align: left;
+  }
+  .pw-wrap { position: relative; margin-bottom: 20px; }
+  .pw-wrap input { margin-bottom: 0; padding-right: 42px; }
+  .pw-toggle {
+    position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    width: 32px; height: 32px; border: none; background: none; cursor: pointer;
+    color: var(--muted); border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    transition: color .15s ease, background-color .15s ease;
+  }
+  .pw-toggle:hover { color: var(--primary); background: var(--primary-soft); }
+  .pw-toggle svg { width: 16px; height: 16px; }
+  .pw-toggle .icon-eye-off { display: none; }
+  .pw-wrap.showing .pw-toggle .icon-eye { display: none; }
+  .pw-wrap.showing .pw-toggle .icon-eye-off { display: block; }
+  .login-card input {
+    width: 100%; padding: 11px 13px; font-size: 14px;
+    border: 1px solid var(--border); border-radius: 9px; outline: none;
+    background: var(--bg); color: var(--text);
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  .login-card input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
+  .login-card button[type="submit"] {
+    width: 100%; padding: 11px; font-size: 14px; color: #fff; background: var(--primary);
+    border: none; border-radius: 9px; cursor: pointer; font-weight: 500;
+    transition: background-color .15s ease, transform .1s ease;
+  }
+  .login-card button[type="submit"]:hover { background: var(--primary-strong); }
+  .login-card button[type="submit"]:active { transform: translateY(1px); }
+  .login-card button[type="submit"]:disabled { opacity: .6; cursor: not-allowed; }
+
+  /* ============ 面板视图 ============ */
+  .container { max-width: 1020px; margin: 0 auto; padding: 28px 16px 40px; }
+  header .bar {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 10px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 16px; margin-bottom: 20px;
+  }
+  header .title { font-size: 17px; font-weight: 700; letter-spacing: .01em; }
+  header .meta { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  header .meta a { color: var(--primary); text-decoration: none; }
+  header .meta a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  header .logout {
+    font-size: 12.5px; color: var(--muted); background: var(--card);
+    border: 1px solid var(--border); border-radius: 8px; padding: 5px 13px; cursor: pointer;
+    transition: color .15s ease, border-color .15s ease;
+  }
+  header .logout:hover { color: var(--danger); border-color: var(--danger); }
+
+  /* 统计卡片 */
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 20px; }
+  .stat {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow-sm);
+    display: flex; align-items: center; gap: 12px;
+  }
+  .stat-icon {
+    width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--primary-soft); color: var(--primary);
+  }
+  .stat-icon svg { width: 17px; height: 17px; }
+  .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+  .stat-value { font-size: 17px; font-weight: 700; word-break: break-all; font-variant-numeric: tabular-nums; }
+
+  /* 卡片 */
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 14px; padding: 20px 22px;
+    box-shadow: var(--shadow-sm); margin-bottom: 20px;
+  }
+  .card h2 {
+    font-size: 13px; font-weight: 600; letter-spacing: .02em;
+    display: flex; align-items: center; gap: 7px; color: var(--text);
+  }
+  .card h2 svg { width: 14px; height: 14px; color: var(--primary); }
+
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 8px; margin-bottom: 14px;
+  }
+  .head-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .count-chip {
+    font-size: 12px; color: var(--text); font-weight: 500; background: var(--bg);
+    border: 1px solid var(--border); border-radius: 999px; padding: 2px 12px;
+  }
+
+  /* 表单 */
+  .form-grid { display: flex; gap: 13px; flex-wrap: wrap; align-items: flex-end; }
+  .field { flex: 1.5; min-width: 170px; }
+  .field-wide { flex: 2; min-width: 260px; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 7px; }
+  .field-row { display: flex; gap: 8px; }
+  .field-row input { flex: 1; min-width: 0; }
+  input[type="text"] {
+    padding: 8px 12px; font-size: 13px;
+    border: 1px solid var(--border); border-radius: 8px; outline: none;
+    background: var(--bg); color: var(--text);
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  input[type="text"]:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
+  input[type="text"]::placeholder { color: var(--muted); }
+  #userSearch { width: 190px; padding: 5px 11px; font-size: 12.5px; border-radius: 999px; }
+  .field .btn { white-space: nowrap; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 13px; }
+
+  /* 按钮 */
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 14px; font-size: 12.5px; border: none; border-radius: 8px;
+    cursor: pointer; background: var(--primary); color: #fff;
+    box-shadow: var(--shadow-sm); font-weight: 500;
+    transition: background-color .15s ease, transform .1s ease, box-shadow .15s ease;
+  }
+  .btn svg { width: 13px; height: 13px; }
+  .btn:hover { background: var(--primary-strong); transform: translateY(-1px); box-shadow: var(--shadow); }
+  .btn:active { transform: translateY(0); }
+  .btn:disabled { opacity: .6; cursor: not-allowed; transform: none; }
+  .btn.secondary {
+    background: var(--card); color: var(--primary); border: 1px solid var(--primary);
+    box-shadow: none; padding: 5px 12px;
+  }
+  .btn.secondary:hover { background: var(--primary-soft); }
+  .btn-text-danger {
+    font-size: 12.5px; color: var(--danger); background: none; border: none;
+    cursor: pointer; padding: 3px 6px; border-radius: 6px;
+    transition: color .15s ease, background-color .15s ease;
+  }
+  .btn-text-danger:hover { color: var(--danger-strong); background: var(--err-bg); }
+
+  /* 用户表格 */
+  .table-wrap {
+    border: 1px solid var(--border); border-radius: 12px;
+    overflow: auto; max-height: 52vh; background: var(--card);
+  }
+  table.users { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  table.users th {
+    position: sticky; top: 0; z-index: 1;
+    background: var(--card); color: var(--muted);
+    padding: 10px 8px; font-size: 11px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: .08em; text-align: center;
+    border-bottom: 1px solid var(--border);
+  }
+  table.users td {
+    padding: 10px 8px; font-size: 13px; text-align: center;
+    border-top: 1px solid var(--hairline);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  table.users tbody tr:first-child td { border-top: none; }
+  table.users tbody tr:hover td { background: var(--primary-soft); }
+  table.users tr.empty td { color: var(--muted); padding: 32px; font-size: 12px; letter-spacing: 1px; }
+  table.users td.token, table.users td.fqdn {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px;
+  }
+  table.users td.token { cursor: pointer; }
+  table.users td.token:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .badge {
+    display: inline-block; font-size: 11px; font-weight: 600;
+    padding: 2px 10px; border-radius: 999px; letter-spacing: .03em;
+    background: var(--primary-soft); color: var(--primary); border: 1px solid var(--primary);
+  }
+
+  /* toast */
+  #toast {
+    position: fixed; top: 24px; left: 50%; transform: translateX(-50%) translateY(-8px);
+    background: var(--toast-bg); color: #fff; font-size: 13px; padding: 10px 22px;
+    border-radius: 10px; opacity: 0; transition: opacity .25s ease, transform .25s ease;
+    pointer-events: none; z-index: 99; box-shadow: var(--shadow);
+  }
+  html[data-theme="dark"] #toast { color: #1d2a3a; }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 720px) {
+    .stats { grid-template-columns: 1fr; gap: 10px; }
+    .stat { padding: 12px 14px; }
+    .container { padding: 22px 10px 30px; }
+    table.users { min-width: 680px; }
+    #userSearch { width: 150px; }
+  }
+</style>
+</head>
+<body>
+
+<button id="themeBtn" class="theme-toggle" title="切换主题">
+  <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+  <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+</button>
+
+<!-- 管理员登录 -->
+<div id="loginWrap" class="hidden">
+  <div class="login-card">
+    <div class="login-mark">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+    </div>
+    <h1>管理登录</h1>
+    <div id="loginError" class="error hidden"></div>
+    <input id="username" placeholder="用户名" autocomplete="username">
+    <div class="pw-wrap" id="pwWrap">
+      <input id="password" type="password" placeholder="密码" autocomplete="current-password">
+      <button type="button" class="pw-toggle" id="pwToggle" title="显示/隐藏密码">
+        <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        <svg class="icon-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="M1 1l22 22"/></svg>
+      </button>
+    </div>
+    <button type="submit" id="loginBtn">登 录</button>
+  </div>
+</div>
+
+<!-- 管理面板 -->
+<div id="mainView" class="hidden">
+  <div class="container">
+    <header>
+      <div class="bar">
+        <span class="title">管理后台</span>
+        <span class="meta">
+          <span id="curUser"></span>
+          <span>·</span>
+          <a href="/" target="_blank">用户入口</a>
+        </span>
+        <button class="logout" id="logoutBtn">退出登录</button>
+      </div>
+    </header>
+
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        </div>
+        <div><div class="stat-label">用户</div><div class="stat-value" id="statUsers">—</div></div>
+      </div>
+      <div class="stat">
+        <div class="stat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        </div>
+        <div><div class="stat-label">记录总数</div><div class="stat-value" id="statRecords">—</div></div>
+      </div>
+      <div class="stat">
+        <div class="stat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        </div>
+        <div><div class="stat-label">主域名</div><div class="stat-value" id="statDomain">—</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="section-head">
+        <h2>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><path d="M20 8v6"/><path d="M23 11h-6"/></svg>
+          创建用户
+        </h2>
+      </div>
+      <div class="form-grid">
+        <div class="field field-wide">
+          <label>Token（任意长度，发给用户）</label>
+          <div class="field-row">
+            <input type="text" id="newToken" placeholder="可自定义或随机生成">
+            <button class="btn secondary" id="genTokenBtn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+              随机生成
+            </button>
+          </div>
+        </div>
+        <div class="field">
+          <label>子域名</label>
+          <input type="text" id="newSubdomain" placeholder="留空自动生成">
+        </div>
+        <button class="btn" id="createBtn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          创建
+        </button>
+      </div>
+      <div class="hint">创建后把 Token 发给用户，用户在首页输入 Token 即可查看自己的解析记录。</div>
+    </div>
+
+    <div class="card">
+      <div class="section-head">
+        <h2>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
+          用户列表
+        </h2>
+        <div class="head-tools">
+          <input type="text" id="userSearch" placeholder="搜索 Token / 子域名">
+          <span class="count-chip" id="userCount">0 个用户</span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="users">
+          <thead>
+            <tr>
+              <th style="width:6%">ID</th>
+              <th style="width:30%">Token（点击复制）</th>
+              <th style="width:24%">子域名</th>
+              <th style="width:10%">记录数</th>
+              <th style="width:15%">创建时间</th>
+              <th style="width:15%">操作</th>
+            </tr>
+          </thead>
+          <tbody id="userBody">
+            <tr class="empty"><td colspan="6">加载中...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  // 管理后台路径即 /admin/<secret>，从当前地址取 secret
+  var apiBase = location.pathname.replace(/\/+$/, '') + '/api';
+
+  var state = { token: null, user: '', domain: '', users: [], search: '' };
+
+  function $(id) { return document.getElementById(id); }
+
+  // ---- 主题 ----
+  function applyTheme(t) {
+    document.documentElement.setAttribute('data-theme', t);
+    var b = $('themeBtn');
+    if (b) b.title = t === 'dark' ? '切换到白天模式' : '切换到夜间模式';
+  }
+
+  applyTheme(document.documentElement.getAttribute('data-theme') || 'light');
+  $('themeBtn').addEventListener('click', function () {
+    var next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    applyTheme(next);
+    try { localStorage.setItem('theme', next); } catch (e) {}
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function (e) {
+    try { if (!localStorage.getItem('theme')) applyTheme(e.matches ? 'dark' : 'light'); } catch (err) {}
+  });
+
+  // ---- 工具 ----
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+
+  function fmtTime(ts) {
+    var d = new Date(ts * 1000);
+    return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
+      pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    setTimeout(function () { t.classList.remove('show'); }, 1500);
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () { return true; })
+        .catch(function () { return legacyCopy(text); });
+    }
+    return Promise.resolve(legacyCopy(text));
+  }
+
+  function legacyCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function randomToken() {
+    var arr = new Uint8Array(16);
+    crypto.getRandomValues(arr);
+    return Array.from(arr).map(function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+
+  // ---- 视图 ----
+  function showLogin() {
+    state.token = null;
+    localStorage.removeItem('adminToken');
+    $('mainView').classList.add('hidden');
+    $('loginWrap').classList.remove('hidden');
+    $('password').value = '';
+    setTimeout(function () { $('username').focus(); }, 50);
+  }
+
+  function showMain() {
+    $('loginWrap').classList.add('hidden');
+    $('mainView').classList.remove('hidden');
+    $('curUser').textContent = state.user;
+    loadUsers();
+  }
+
+  // ---- API ----
+  function api(path, options) {
+    options = options || {};
+    options.headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
+    if (state.token) options.headers['token'] = state.token;
+    return fetch(apiBase + path, options).then(function (res) {
+      // 管理接口未授权返回 404（与不存在路径混淆），视为会话失效
+      if (res.status === 404 && state.token) { showLogin(); throw new Error('unauthorized'); }
+      return res.json();
+    });
+  }
+
+  function login() {
+    var username = $('username').value.trim();
+    var password = $('password').value;
+    var errBox = $('loginError');
+    errBox.classList.add('hidden');
+    if (!username || !password) {
+      errBox.textContent = '用户名和密码不能为空';
+      errBox.classList.remove('hidden');
+      return;
+    }
+    $('loginBtn').disabled = true;
+    fetch(apiBase + '/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: username, password: password })
+    }).then(function (res) { return res.json(); }).then(function (body) {
+      if (body.code === 200 && body.data) {
+        state.token = body.data.token;
+        state.user = body.data.username;
+        state.domain = body.data.domain || '';
+        localStorage.setItem('adminToken', state.token);
+        showMain();
+      } else {
+        errBox.textContent = body.msg || '登录失败';
+        errBox.classList.remove('hidden');
+      }
+    }).catch(function () {
+      errBox.textContent = '网络错误，请重试';
+      errBox.classList.remove('hidden');
+    }).finally(function () {
+      $('loginBtn').disabled = false;
+    });
+  }
+
+  function updateStats(users) {
+    $('statUsers').textContent = users.length;
+    $('statRecords').textContent = users.reduce(function (s, u) { return s + (u.recordCount || 0); }, 0);
+    if (!state.domain && users.length && users[0].fqdn) {
+      // 从任一用户的完整域名推导主域名
+      var parts = users[0].fqdn.split('.');
+      state.domain = parts.length > 1 ? parts.slice(1).join('.') : users[0].fqdn;
+    }
+    $('statDomain').textContent = state.domain || '—';
+  }
+
+  function loadUsers() {
+    api('/users').then(function (body) {
+      if (body.code === 200) {
+        state.users = body.data || [];
+        updateStats(state.users);
+        renderUsers(state.users);
+      }
+    }).catch(function () {});
+  }
+
+  function createUser() {
+    var token = $('newToken').value.trim();
+    var subdomain = $('newSubdomain').value.trim();
+    if (!token) { toast('Token 不能为空'); return; }
+    $('createBtn').disabled = true;
+    api('/users', {
+      method: 'POST',
+      body: JSON.stringify({ token: token, subdomain: subdomain || null })
+    }).then(function (body) {
+      if (body.code === 200) {
+        $('newToken').value = '';
+        $('newSubdomain').value = '';
+        toast('已创建: ' + body.data.fqdn);
+        loadUsers();
+      } else {
+        toast(body.msg || '创建失败');
+      }
+    }).catch(function () { toast('创建失败'); }).finally(function () {
+      $('createBtn').disabled = false;
+    });
+  }
+
+  function deleteUser(id, fqdn) {
+    if (!confirm('确定删除用户 ' + fqdn + '？其所有记录将一并删除。')) return;
+    api('/users/' + id, { method: 'DELETE' }).then(function (body) {
+      if (body.code === 200) { toast('已删除'); loadUsers(); }
+      else toast(body.msg || '删除失败');
+    }).catch(function () { toast('删除失败'); });
+  }
+
+  // ---- 渲染（textContent 为主） ----
+  function renderUsers(users) {
+    var keyword = state.search;
+    var list = keyword
+      ? users.filter(function (u) {
+          return (u.token || '').toLowerCase().indexOf(keyword) >= 0 ||
+                 (u.subdomain || '').toLowerCase().indexOf(keyword) >= 0 ||
+                 (u.fqdn || '').toLowerCase().indexOf(keyword) >= 0;
+        })
+      : users;
+    $('userCount').textContent = list.length + ' 个用户';
+    var tbody = $('userBody');
+    tbody.textContent = '';
+    if (!list.length) {
+      var tr = document.createElement('tr');
+      tr.className = 'empty';
+      var td = document.createElement('td');
+      td.colSpan = 6;
+      td.textContent = keyword ? '无匹配用户' : '暂无用户';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    list.forEach(function (u) {
+      var tr = document.createElement('tr');
+
+      var tdId = document.createElement('td');
+      tdId.textContent = u.id;
+      tr.appendChild(tdId);
+
+      var tdToken = document.createElement('td');
+      tdToken.className = 'token';
+      tdToken.title = '点击复制';
+      tdToken.textContent = u.isAdmin ? u.token + '（管理员）' : u.token;
+      tdToken.addEventListener('click', function () {
+        copyText(u.token).then(function (ok) { toast(ok ? 'Token 已复制' : '复制失败'); });
+      });
+      tr.appendChild(tdToken);
+
+      var tdFqdn = document.createElement('td');
+      tdFqdn.className = 'fqdn';
+      tdFqdn.textContent = u.fqdn;
+      tr.appendChild(tdFqdn);
+
+      var tdCount = document.createElement('td');
+      tdCount.textContent = u.recordCount;
+      tr.appendChild(tdCount);
+
+      var tdTime = document.createElement('td');
+      tdTime.textContent = fmtTime(u.createdAt);
+      tr.appendChild(tdTime);
+
+      var tdOp = document.createElement('td');
+      if (u.isAdmin) {
+        var badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = '管理员';
+        tdOp.appendChild(badge);
+      } else {
+        var del = document.createElement('button');
+        del.className = 'btn-text-danger';
+        del.textContent = '删除';
+        (function (id, fqdn) {
+          del.addEventListener('click', function () { deleteUser(id, fqdn); });
+        })(u.id, u.fqdn);
+        tdOp.appendChild(del);
+      }
+      tr.appendChild(tdOp);
+
+      tbody.appendChild(tr);
+    });
+  }
+
+  // ---- 事件 ----
+  $('loginBtn').addEventListener('click', login);
+  $('password').addEventListener('keydown', function (e) { if (e.key === 'Enter') login(); });
+  $('username').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('password').focus(); });
+  $('pwToggle').addEventListener('click', function () {
+    var wrap = $('pwWrap');
+    var showing = wrap.classList.toggle('showing');
+    $('password').type = showing ? 'text' : 'password';
+    $('password').focus();
+  });
+  $('createBtn').addEventListener('click', createUser);
+  $('newSubdomain').addEventListener('keydown', function (e) { if (e.key === 'Enter') createUser(); });
+  $('newToken').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('newSubdomain').focus(); });
+  $('genTokenBtn').addEventListener('click', function () { $('newToken').value = randomToken(); });
+  $('logoutBtn').addEventListener('click', showLogin);
+  $('userSearch').addEventListener('input', function () {
+    state.search = this.value.trim().toLowerCase();
+    renderUsers(state.users);
+  });
+
+  // ---- 启动 ----
+  var saved = localStorage.getItem('adminToken');
+  if (saved) {
+    state.token = saved;
+    api('/users').then(function (body) {
+      if (body.code === 200) {
+        state.user = '已登录';
+        showMain();
+      } else {
+        showLogin();
+      }
+    }).catch(showLogin);
+  } else {
+    showLogin();
+  }
+})();
+</script>
+</body>
+</html>

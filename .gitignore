@@ -1,0 +1,16 @@
+# 构建产物
+/target
+
+# 本地配置与密钥
+.env
+
+# SQLite 数据文件
+*.db
+*.db-shm
+*.db-wal
+
+# 本地参考目录（含其自身 .git）
+/demo
+
+# macOS
+.DS_Store

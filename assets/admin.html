@@ -301,6 +301,8 @@
   table.users td.token, table.users td.fqdn {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px;
   }
+  table.users td.fqdn { cursor: pointer; }
+  table.users td.fqdn:hover { text-decoration: underline; text-underline-offset: 3px; }
   table.users td.token { cursor: pointer; }
   table.users td.token:hover { text-decoration: underline; text-underline-offset: 3px; }
   .badge {
@@ -433,7 +435,7 @@
           创建
         </button>
       </div>
-      <div class="hint">创建后把 Token 发给用户，用户在首页输入 Token 即可查看自己的解析记录。</div>
+      <div class="hint">创建后把 Token 发给用户，用户在首页输入 Token 即可查看自己的解析记录；点击列表中的子域名可一键复制该用户的 Agent 接入提示词。</div>
     </div>
 
     <div class="card">
@@ -453,7 +455,7 @@
             <tr>
               <th style="width:6%">ID</th>
               <th style="width:30%">Token（点击复制）</th>
-              <th style="width:24%">子域名</th>
+              <th style="width:24%">子域名（复制提示词）</th>
               <th style="width:10%">记录数</th>
               <th style="width:15%">创建时间</th>
               <th style="width:15%">操作</th>
@@ -655,6 +657,40 @@
     }).catch(function () { toast('删除失败'); });
   }
 
+  // 与用户页「复制提示词」同款，按指定用户的 token/子域名生成
+  function buildAgentPrompt(token, subdomain) {
+    var origin = location.origin;
+    var label = subdomain.split('.')[0];
+    return [
+      '你可以使用以下 DNSlog 平台检测盲注、SSRF、回连类漏洞，请在需要时按此接入：',
+      '',
+      '## 平台信息',
+      '- Web 地址: ' + origin,
+      '- API Token: ' + token,
+      '- 我的子域名: ' + subdomain + '（所有测试域名都在它之下）',
+      '- HTTP 回连格式: ' + origin + '/' + label + '/<随机串>',
+      '',
+      '## 使用流程',
+      '1. 每个测试点生成独立随机子域名: <随机5-8位小写字母数字>.' + subdomain,
+      '2. 将其嵌入 payload（DNS 外带: Log4j/Fastjson/RCE 等；HTTP 回连: ' + origin + '/' + label + '/<随机串>）',
+      '3. 触发后验证是否回连:',
+      '   curl -s -X POST ' + origin + '/api/verifyDns -H "token: ' + token + '" -H "content-type: application/json" -d \'{"query":"<完整随机子域名>"}\'',
+      '   返回 code=200 且 data 非空即为已回连（HTTP 回连用 /api/verifyHttp，query 传路径）',
+      '4. 查看全部记录: curl -s ' + origin + '/api/getDnsData -H "token: ' + token + '"',
+      '',
+      '## API 一览（除 verifyToken 外均需请求头 token: ' + token + '）',
+      '- POST /api/verifyToken {"token":"..."} → 校验 token，返回子域名',
+      '- GET  /api/getDnsData → 全部记录（DNS + HTTP）',
+      '- POST /api/verifyDns {"query":"<子域名>"} → 验证单条 DNS 回连',
+      '- POST /api/bulkVerifyDns {"subdomain":["..."]} → 批量验证，返回已回连列表',
+      '- POST /api/verifyHttp {"query":"<路径>"} → 验证单条 HTTP 回连',
+      '- POST /api/bulkVerifyHttp {"query":["..."]} → 批量验证',
+      '- GET  /api/clean → 清空我的记录',
+      '',
+      '注意：请始终用随机子域名区分不同测试点，避免相互污染；批量场景优先使用 bulk 接口。'
+    ].join('\n');
+  }
+
   // ---- 渲染（textContent 为主） ----
   function renderUsers(users) {
     var keyword = state.search;
@@ -696,7 +732,13 @@
 
       var tdFqdn = document.createElement('td');
       tdFqdn.className = 'fqdn';
+      tdFqdn.title = '点击复制该用户的接入提示词';
       tdFqdn.textContent = u.fqdn;
+      tdFqdn.addEventListener('click', function () {
+        copyText(buildAgentPrompt(u.token, u.fqdn)).then(function (ok) {
+          toast(ok ? '已复制 ' + u.fqdn + ' 的接入提示词' : '复制失败');
+        });
+      });
       tr.appendChild(tdFqdn);
 
       var tdCount = document.createElement('td');

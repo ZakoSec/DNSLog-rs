@@ -65,7 +65,7 @@ sudo DNS_ADDR=0.0.0.0:53 ./target/release/dnslog-rs
 | `ADMIN_PATH` | 留空随机 | 管理后台路径段，最终地址 `/admin/<ADMIN_PATH>`；留空则首次启动随机生成并持久化 |
 | `DATABASE_URL` | `sqlite://dnslog.db` | SQLite 文件路径 |
 
-> 管理员账号仅在数据库中不存在时创建；改 `.env` 密码后需删除 `dnslog.db` 重新初始化。
+> 管理员密码以 `.env` 为准：修改 `ADMIN_PASSWORD` 后重启即自动同步到数据库，无需删除 `dnslog.db`，用户与记录均保留。
 
 ## API
 

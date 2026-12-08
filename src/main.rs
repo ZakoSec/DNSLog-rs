@@ -5,11 +5,12 @@
 //! - SQLite 持久化，管理员账号由 .env 首次启动时初始化
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet, VecDeque},
     error::Error,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::PathBuf,
     str::FromStr,
-    sync::Arc,
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -240,6 +241,66 @@ fn verify_password(hash: &str, password: &str) -> bool {
 
 // ---------- 数据库 ----------
 
+/// 从 DATABASE_URL 提取数据库文件路径（内存库/纯内存参数返回 None）
+fn db_file_path(url: &str) -> Option<PathBuf> {
+    let p = url
+        .strip_prefix("sqlite://")
+        .or_else(|| url.strip_prefix("sqlite:"))?;
+    let p = p.split('?').next()?.trim();
+    if p.is_empty() || p == ":memory:" {
+        return None;
+    }
+    Some(PathBuf::from(p))
+}
+
+// ---------- 管理登录限流（每 IP 滑动窗口） ----------
+
+const LOGIN_WINDOW_SECS: i64 = 300; // 5 分钟
+const LOGIN_MAX_FAILURES: usize = 10;
+
+struct LoginLimiter {
+    failures: Mutex<HashMap<IpAddr, VecDeque<i64>>>,
+}
+
+impl LoginLimiter {
+    fn new() -> Self {
+        Self {
+            failures: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn blocked(&self, ip: IpAddr) -> bool {
+        let mut map = self.failures.lock().unwrap();
+        let now = now_unix();
+        if let Some(q) = map.get_mut(&ip) {
+            q.retain(|t| now - *t < LOGIN_WINDOW_SECS);
+            if q.len() >= LOGIN_MAX_FAILURES {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn record_failure(&self, ip: IpAddr) {
+        let mut map = self.failures.lock().unwrap();
+        let now = now_unix();
+        let q = map.entry(ip).or_default();
+        q.retain(|t| now - *t < LOGIN_WINDOW_SECS);
+        q.push_back(now);
+    }
+
+    fn clear(&self, ip: IpAddr) {
+        self.failures.lock().unwrap().remove(&ip);
+    }
+}
+
+static LOGIN_LIMITER: LazyLock<LoginLimiter> = LazyLock::new(LoginLimiter::new);
+
+/// 用于抹平「用户名不存在时跳过 argon2」的时序差异，防止枚举管理员用户名
+static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
+    hash_password("dnslog-rs-timing-equalizer").unwrap_or_default()
+});
+
 async fn init_db(cfg: &Config) -> Result<SqlitePool, BoxError> {
     let opts = SqliteConnectOptions::from_str(&cfg.database_url)?
         .create_if_missing(true)
@@ -251,40 +312,61 @@ async fn init_db(cfg: &Config) -> Result<SqlitePool, BoxError> {
         .await?;
     sqlx::raw_sql(SCHEMA_SQL).execute(&pool).await?;
 
+    // 数据库含密码哈希与 token，收紧文件权限为仅属主可读写
+    #[cfg(unix)]
+    if let Some(path) = db_file_path(&cfg.database_url) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+
     // 旧库迁移：补充 is_admin 列（新库已含，重复执行会报错，忽略即可）
     let _ = sqlx::query("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
         .execute(&pool)
         .await;
 
-    // 仅当管理员不存在时 seed，重启不覆盖已有密码
-    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
-        .bind(&cfg.admin_username)
-        .fetch_optional(&pool)
-        .await?;
-    if exists.is_none() {
-        let hash = hash_password(&cfg.admin_password)?;
-        let token = random_hex(16);
-        sqlx::query(
-            "INSERT INTO users (username, password_hash, subdomain, token, is_admin, created_at)
-             VALUES (?, ?, ?, ?, 1, ?)",
-        )
-        .bind(&cfg.admin_username)
-        .bind(&hash)
-        .bind(&cfg.admin_subdomain)
-        .bind(&token)
-        .bind(now_unix())
-        .execute(&pool)
-        .await?;
-        println!(
-            "[init] 已创建管理员 {}，API token: {}",
-            cfg.admin_username, token
-        );
-    } else {
-        // 保证 .env 对应的管理员始终是 is_admin
-        sqlx::query("UPDATE users SET is_admin = 1 WHERE username = ?")
+    // 管理员不存在时 seed；存在时把 .env 密码视为唯一事实来源自动同步
+    let existing: Option<(i64, String)> =
+        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = ?")
             .bind(&cfg.admin_username)
+            .fetch_optional(&pool)
+            .await?;
+    match existing {
+        None => {
+            let hash = hash_password(&cfg.admin_password)?;
+            let token = random_hex(16);
+            sqlx::query(
+                "INSERT INTO users (username, password_hash, subdomain, token, is_admin, created_at)
+                 VALUES (?, ?, ?, ?, 1, ?)",
+            )
+            .bind(&cfg.admin_username)
+            .bind(&hash)
+            .bind(&cfg.admin_subdomain)
+            .bind(&token)
+            .bind(now_unix())
             .execute(&pool)
             .await?;
+            println!(
+                "[init] 已创建管理员 {}，API token: {}",
+                cfg.admin_username, token
+            );
+        }
+        Some((id, stored_hash)) => {
+            // 保证 .env 对应的管理员始终是 is_admin
+            sqlx::query("UPDATE users SET is_admin = 1 WHERE id = ?")
+                .bind(id)
+                .execute(&pool)
+                .await?;
+            // .env 密码与库中哈希不一致（如修改过 .env）则自动更新，无需删库
+            if !verify_password(&stored_hash, &cfg.admin_password) {
+                let new_hash = hash_password(&cfg.admin_password)?;
+                sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+                    .bind(&new_hash)
+                    .bind(id)
+                    .execute(&pool)
+                    .await?;
+                println!("[init] 管理员密码已随 .env 更新");
+            }
+        }
     }
     Ok(pool)
 }
@@ -343,13 +425,15 @@ async fn trim_records(pool: &SqlitePool, user_id: i64) {
 type RecordRow = (String, String, String, String, String, i64);
 
 async fn fetch_records(pool: &SqlitePool, user_id: i64) -> Result<Vec<Value>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, RecordRow>(
+    // 取最近 1000 条（DESC），再反转为时间正序展示；避免记录多于 1000 时只看到最旧的
+    let mut rows = sqlx::query_as::<_, RecordRow>(
         "SELECT type, subdomain, ip, ip_location, request, created_at
-         FROM records WHERE user_id = ? ORDER BY id ASC LIMIT 1000",
+         FROM records WHERE user_id = ? ORDER BY id DESC LIMIT 1000",
     )
     .bind(user_id)
     .fetch_all(pool)
     .await?;
+    rows.reverse();
     Ok(rows
         .into_iter()
         .map(|(kind, subdomain, ip, ip_location, request, time)| {
@@ -534,7 +618,11 @@ async fn verify_token(
             "subdomain": format!("{}.{}", subdomain, st.domain),
             "token": req.token,
         })),
-        Ok(None) => Json(json!({"code": 401, "msg": "Invalid token", "data": null})),
+        Ok(None) => {
+            // 失败加少量延迟，提高穷举 token 的成本
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            Json(json!({"code": 401, "msg": "Invalid token", "data": null}))
+        }
         Err(e) => {
             eprintln!("[api] verifyToken 查询失败: {e}");
             err_resp(500, "database error")
@@ -597,21 +685,55 @@ async fn get_dns_data_clear(
     State(st): State<AppState>,
     Extension(user): Extension<AuthUser>,
 ) -> Json<Value> {
-    let list = match fetch_records(&st.pool, user.id).await {
-        Ok(list) => list,
+    // 事务内取走并删除，避免间隙中新写入的记录被误删
+    let mut tx = match st.pool.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            eprintln!("[api] getDnsData_clear 开启事务失败: {e}");
+            return err_resp(500, "database error");
+        }
+    };
+    let rows = match sqlx::query_as::<_, RecordRow>(
+        "SELECT type, subdomain, ip, ip_location, request, created_at
+         FROM records WHERE user_id = ? ORDER BY id ASC",
+    )
+    .bind(user.id)
+    .fetch_all(&mut *tx)
+    .await
+    {
+        Ok(rows) => rows,
         Err(e) => {
             eprintln!("[api] getDnsData_clear 查询失败: {e}");
             return err_resp(500, "database error");
         }
     };
-    if let Err(e) = sqlx::query("DELETE FROM records WHERE user_id = ?")
+    let deleted = sqlx::query("DELETE FROM records WHERE user_id = ?")
         .bind(user.id)
-        .execute(&st.pool)
-        .await
-    {
+        .execute(&mut *tx)
+        .await;
+    if let Err(e) = deleted {
         eprintln!("[api] getDnsData_clear 清理失败: {e}");
+        let _ = tx.rollback().await;
+        return err_resp(500, "database error");
     }
-    ok_resp(Value::Array(list))
+    if let Err(e) = tx.commit().await {
+        eprintln!("[api] getDnsData_clear 提交失败: {e}");
+        return err_resp(500, "database error");
+    }
+    ok_resp(Value::Array(
+        rows.into_iter()
+            .map(|(kind, subdomain, ip, ip_location, request, time)| {
+                json!({
+                    "Type": kind,
+                    "Subdomain": subdomain,
+                    "Ipaddress": ip,
+                    "IpLocation": ip_location,
+                    "Request": request,
+                    "Time": time,
+                })
+            })
+            .collect(),
+    ))
 }
 
 async fn clean(State(st): State<AppState>, Extension(user): Extension<AuthUser>) -> Json<Value> {
@@ -877,6 +999,14 @@ async fn admin_login(
         capture_core(&st, peer, parts, body).await;
         return not_found_response();
     }
+    let client_ip = peer.ip().to_canonical();
+    if LOGIN_LIMITER.blocked(client_ip) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"code": 429, "msg": "Too many attempts, try again later", "data": null})),
+        )
+            .into_response();
+    }
     let body = req.into_body();
     let bytes = match to_bytes(body, 64 * 1024).await {
         Ok(b) => b,
@@ -900,6 +1030,7 @@ async fn admin_login(
         Ok(Some((_id, username, hash, subdomain, token)))
             if verify_password(&hash, &req.password) =>
         {
+            LOGIN_LIMITER.clear(client_ip);
             ok_resp(json!({
                 "token": token,
                 "username": username,
@@ -908,7 +1039,12 @@ async fn admin_login(
             }))
             .into_response()
         }
-        Ok(_) => {
+        Ok(row) => {
+            // 用户名不存在时同样跑一次 argon2，抹平时序差异防枚举
+            if row.is_none() {
+                let _ = verify_password(&DUMMY_HASH, &req.password);
+            }
+            LOGIN_LIMITER.record_failure(client_ip);
             // 失败延迟返回，增加爆破成本
             tokio::time::sleep(Duration::from_millis(300)).await;
             err_resp(401, "Invalid username or password").into_response()
@@ -1027,13 +1163,16 @@ async fn admin_create_user(
         Err(_) => return err_resp(400, "Invalid request body").into_response(),
     };
 
-    // token 任意长度，由管理员指定
+    // token 由管理员指定，限制长度上限（内容任意）
     let token = req.token.trim().to_string();
     if token.is_empty() {
         return err_resp(400, "Token must not be empty").into_response();
     }
+    if token.len() > 256 {
+        return err_resp(400, "Token too long (max 256 chars)").into_response();
+    }
 
-    // 子域名：单个 label，留空则自动生成
+    // 子域名：单个合法 DNS label，留空则自动生成
     let subdomain = match req
         .subdomain
         .as_deref()
@@ -1042,8 +1181,12 @@ async fn admin_create_user(
     {
         Some(s) => {
             let s = s.to_ascii_lowercase();
-            if s.contains('.') || s.contains('/') || s.contains(' ') {
-                return err_resp(400, "Subdomain must be a single label").into_response();
+            let valid = (1..=63).contains(&s.len())
+                && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                && !s.starts_with('-')
+                && !s.ends_with('-');
+            if !valid {
+                return err_resp(400, "Subdomain must be 1-63 chars of a-z/0-9/-").into_response();
             }
             s
         }

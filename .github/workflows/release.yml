@@ -1,12 +1,12 @@
-# DNSLog-rs 自动打包
-# - 推送 main 分支 / 手动触发：全平台 release 构建，产物上传到 Actions Artifacts
-# - 推送 v* 标签：额外创建 GitHub Release 并附上打包文件
+# DNSLog-rs 自动打包发布
+# - 推送 Releases 分支：全平台 release 构建 → 汇总产物 → 发布 GitHub Release
+#   （版本号取自 Cargo.toml，Release 说明自动汇总提交记录；同版本重推则更新该 Release 的包）
+# - 手动触发：仅构建并上传 Artifacts，不发布 Release
 name: Release
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [Releases]
   workflow_dispatch:
 
 permissions:
@@ -113,11 +113,30 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # 汇总所有平台产物，发布到 GitHub Releases（单个 job 创建，避免并发竞态）
+  release:
+    name: Publish Release
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.ref == 'refs/heads/Releases'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version from Cargo.toml
+        id: ver
+        run: echo "version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="dnslog-rs") | .version')" >> "$GITHUB_OUTPUT"
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: DNSLog-rs-*
+          merge-multiple: true
+          path: dist
+
       - name: Publish to GitHub Releases
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            DNSLog-rs-*.tar.gz
-            DNSLog-rs-*.zip
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: DNSLog-rs v${{ steps.ver.outputs.version }}
+          files: dist/DNSLog-rs-*
           generate_release_notes: true

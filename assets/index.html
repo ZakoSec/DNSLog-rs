@@ -343,7 +343,8 @@
     domain: '',
     filter: 'all',
     timer: null,
-    inFlight: false
+    inFlight: false,
+    expanded: {} // 记录 key -> true，报文展开状态跨自动刷新保留
   };
 
   // ---- 工具 ----
@@ -554,8 +555,9 @@
       tbody.appendChild(tr);
       return;
     }
-    list.forEach(function (r, i) {
-      var key = r.Subdomain + '|' + r.Time + '|' + i;
+    list.forEach(function (r) {
+      // 稳定 key：不含数组下标，刷新/新记录到达时已展开的报文不丢失状态
+      var key = r.Type + '|' + r.Subdomain + '|' + r.Time;
       tbody.appendChild(buildRow(r, key));
       if (r.Type === 'HTTP' && r.Request) tbody.appendChild(buildDetailRow(r, key));
     });
@@ -576,7 +578,10 @@
       toggle.addEventListener('click', function (e) {
         e.preventDefault();
         var detail = document.querySelector('tr.detail[data-key="' + key + '"]');
-        if (detail) detail.classList.toggle('hidden');
+        if (detail) {
+          detail.classList.toggle('hidden');
+          state.expanded[key] = !detail.classList.contains('hidden');
+        }
       });
       tdSub.appendChild(toggle);
     }
@@ -606,7 +611,7 @@
 
   function buildDetailRow(r, key) {
     var tr = document.createElement('tr');
-    tr.className = 'detail hidden';
+    tr.className = state.expanded[key] ? 'detail' : 'detail hidden';
     tr.dataset.key = key;
     var td = document.createElement('td');
     td.colSpan = 5;

@@ -40,7 +40,7 @@ sudo DNS_ADDR=0.0.0.0:53 ./target/release/dnslog-rs
 
 ### 预编译下载
 
-推送 `main` 分支后 GitHub Actions 会自动交叉编译打包（Linux/macOS/Windows，含 Linux 静态 musl 版），产物在对应 Actions 运行页面的 Artifacts 中下载；推送 `v*` 标签（如 `git tag v0.1.0 && git push --tags`）会额外发布到 GitHub Releases。
+推送 `Releases` 分支后，GitHub Actions 会自动交叉编译打包（Linux/macOS/Windows，含 Linux 静态 musl 版）并发布到 [GitHub Releases](https://github.com/ZakoSec/DNSLog-rs/releases)：版本号取自 `Cargo.toml`，Release 说明自动汇总提交记录。发布新版本只需改版本号后推送到 `Releases` 分支。
 
 ## 使用流程
 

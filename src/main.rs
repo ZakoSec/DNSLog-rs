@@ -1,4 +1,4 @@
-//! DNSlog-RS: DNSLog 平台
+//! DNSLog-rs: DNSLog 平台
 //!
 //! - UDP DNS 服务：记录命中主域名的查询，A 查询统一应答 DNS_ANSWER
 //! - HTTP 服务：内嵌单页控制台 + API + HTTP 打点捕获（/<子域名>/任意路径）

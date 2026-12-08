@@ -1,4 +1,6 @@
-# DNSlog-RS
+# DNSLog-rs
+
+[![Release](https://github.com/ZakoSec/DNSLog-rs/actions/workflows/release.yml/badge.svg)](https://github.com/ZakoSec/DNSLog-rs/actions/workflows/release.yml)
 
 Rust 编写的 DNSLog 平台：单文件可执行 + 原生 HTML 前端 + SQLite 持久化。
 
@@ -33,6 +35,10 @@ cargo run --release
 cargo build --release
 sudo DNS_ADDR=0.0.0.0:53 ./target/release/dnslog-rs
 ```
+
+### 预编译下载
+
+推送 `main` 分支后 GitHub Actions 会自动交叉编译打包（Linux/macOS/Windows，含 Linux 静态 musl 版），产物在对应 Actions 运行页面的 Artifacts 中下载；推送 `v*` 标签（如 `git tag v0.1.0 && git push --tags`）会额外发布到 GitHub Releases。
 
 ## 使用流程
 

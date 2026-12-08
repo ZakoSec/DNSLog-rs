@@ -1,0 +1,123 @@
+# DNSLog-rs 自动打包
+# - 推送 main 分支 / 手动触发：全平台 release 构建，产物上传到 Actions Artifacts
+# - 推送 v* 标签：额外创建 GitHub Release 并附上打包文件
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux x86_64 静态链接（musl），任意发行版免依赖直接跑
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          # Linux ARM64 静态链接（ARM 服务器 / 树莓派等）
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      # x86_64 musl：装 musl-gcc 即可，libsqlite3-sys 会静态编译进二进制
+      - name: Install musl-tools (x86_64 musl)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      # aarch64 musl：C 代码交叉编译用 zig 处理
+      - name: Install zig + cargo-zigbuild (aarch64 musl)
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: |
+          pip3 install ziglang
+          rustup target add aarch64-unknown-linux-musl
+
+      - name: Install cargo-zigbuild
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - name: Build
+        if: matrix.target != 'aarch64-unknown-linux-musl'
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Build (zigbuild)
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: cargo zigbuild --release --locked --target aarch64-unknown-linux-musl
+
+      # 打包：二进制（前端 HTML 已 include_str 内嵌）+ .env.example + README
+      - name: Package (unix)
+        if: runner.os != 'Windows'
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="dnslog-rs") | .version')
+          NAME="DNSLog-rs-${VERSION}-${{ matrix.target }}"
+          mkdir dist
+          cp "target/${{ matrix.target }}/release/dnslog-rs" dist/
+          cp .env.example README.md dist/
+          tar -czf "${NAME}.tar.gz" -C dist .
+          ls -lh "${NAME}.tar.gz"
+
+      - name: Package (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object { $_.name -eq "dnslog-rs" } | Select-Object -ExpandProperty version
+          $name = "DNSLog-rs-$version-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/dnslog-rs.exe" dist/
+          Copy-Item .env.example, README.md dist/
+          Compress-Archive -Path "dist/*" -DestinationPath "$name.zip"
+          Get-Item "$name.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DNSLog-rs-${{ matrix.target }}
+          path: |
+            DNSLog-rs-*.tar.gz
+            DNSLog-rs-*.zip
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish to GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            DNSLog-rs-*.tar.gz
+            DNSLog-rs-*.zip
+          generate_release_notes: true

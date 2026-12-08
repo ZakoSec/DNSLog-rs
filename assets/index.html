@@ -207,6 +207,15 @@
     font-family: -apple-system, "PingFang SC", sans-serif;
   }
   table.records a.req-toggle:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+  /* 截断单元格的悬浮提示 */
+  #cellTip {
+    position: fixed; z-index: 90; display: none; pointer-events: none;
+    max-width: min(420px, 80vw); padding: 6px 10px;
+    background: var(--card); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+    box-shadow: var(--shadow); font-size: 12.5px; word-break: break-all;
+  }
   table.records tr.detail td {
     background: var(--detail-bg); text-align: left;
     overflow: visible; white-space: normal;
@@ -302,9 +311,9 @@
           <tr>
             <th style="width:38%">DNS Query Record</th>
             <th style="width:10%">Type</th>
-            <th style="width:16%">IP Address</th>
-            <th style="width:12%">归属地</th>
-            <th style="width:18%">时间</th>
+            <th style="width:18%">IP Address</th>
+            <th style="width:22%">归属地</th>
+            <th style="width:12%">时间</th>
           </tr>
         </thead>
         <tbody id="recordBody">
@@ -632,6 +641,39 @@
   $('clearBtn').addEventListener('click', clearRecords);
   $('genBtn').addEventListener('click', generatePayload);
   $('promptBtn').addEventListener('click', copyAgentPrompt);
+
+  // ---- 截断单元格悬浮提示 ----
+  var cellTip = document.createElement('div');
+  cellTip.id = 'cellTip';
+  document.body.appendChild(cellTip);
+  var tipTarget = null;
+
+  function showCellTip(e, td) {
+    cellTip.textContent = td.textContent;
+    cellTip.style.display = 'block';
+    var r = cellTip.getBoundingClientRect();
+    var x = Math.max(8, Math.min(e.clientX + 14, window.innerWidth - r.width - 8));
+    var y = e.clientY - r.height - 12;
+    if (y < 8) y = e.clientY + 16;
+    cellTip.style.left = x + 'px';
+    cellTip.style.top = y + 'px';
+  }
+
+  document.addEventListener('mouseover', function (e) {
+    var t = e.target;
+    var td = t && t.closest ? t.closest('td') : null;
+    var ok = td
+      && td.closest('table.records')
+      && !td.classList.contains('empty')
+      && td.parentElement
+      && !td.parentElement.classList.contains('detail')
+      && td.scrollWidth > td.clientWidth;
+    tipTarget = ok ? td : null;
+    if (ok) showCellTip(e, td); else cellTip.style.display = 'none';
+  });
+  document.addEventListener('mousemove', function (e) {
+    if (tipTarget) showCellTip(e, tipTarget);
+  });
   document.querySelectorAll('.filters .chip').forEach(function (chip) {
     chip.addEventListener('click', function () {
       document.querySelectorAll('.filters .chip').forEach(function (c) { c.classList.remove('active'); });

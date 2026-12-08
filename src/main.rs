@@ -40,6 +40,9 @@ const INDEX_HTML: &str = include_str!("../assets/index.html");
 const ADMIN_HTML: &str = include_str!("../assets/admin.html");
 const ENV_EXAMPLE: &str = include_str!("../.env.example");
 
+/// ip2region IPv4 离线数据（嵌入二进制，查询归属地不依赖外部 API）
+const IP2REGION_XDB: &[u8] = include_bytes!("../data/ip2region_v4.xdb");
+
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -132,6 +135,43 @@ fn ensure_env_example() -> Result<(), BoxError> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+// ---------- IP 归属地（ip2region 离线库） ----------
+
+fn is_private_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_documentation()
+        || ip.is_broadcast()
+        || ip.is_unspecified()
+        // 运营商级 NAT 100.64/10
+        || (o[0] == 100 && o[1] >= 64 && o[1] <= 127)
+}
+
+/// "国家|区域|省份|城市|ISP" → 去掉 0 段后空格拼接，如 "中国 广东省 深圳 电信"
+fn format_region(raw: &str) -> String {
+    raw.split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "0")
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 查询 IP 归属地。内网地址标记为「内网」，IPv6 暂不查询（返回空，前端显示 —）
+fn ip_location(ip: &str) -> String {
+    let Ok(addr) = ip.parse::<Ipv4Addr>() else {
+        return String::new();
+    };
+    if is_private_ipv4(addr) {
+        return "内网".into();
+    }
+    match xdb_parse::search_ip(addr, IP2REGION_XDB) {
+        Ok(raw) => format_region(raw),
+        Err(_) => String::new(),
+    }
 }
 
 // ---------- 共享状态 ----------
@@ -411,13 +451,15 @@ async fn record_dns(st: &AppState, qname: &str, peer: SocketAddr) {
         return;
     };
     let ip = peer.ip().to_canonical().to_string();
+    let location = ip_location(&ip);
     let res = sqlx::query(
         "INSERT INTO records (user_id, type, subdomain, ip, ip_location, request, created_at)
-         VALUES (?, 'DNS', ?, ?, '', '', ?)",
+         VALUES (?, 'DNS', ?, ?, ?, '', ?)",
     )
     .bind(user_id)
     .bind(qname)
     .bind(&ip)
+    .bind(&location)
     .bind(now_unix())
     .execute(&st.pool)
     .await;
@@ -767,13 +809,15 @@ async fn capture_core(st: &AppState, peer: SocketAddr, parts: Parts, body: Body)
         let bytes = to_bytes(body, 64 * 1024).await.unwrap_or_default();
         let dump = format_request(&parts.method, &parts.uri, &parts.headers, &bytes);
         let ip = peer.ip().to_canonical().to_string();
+        let location = ip_location(&ip);
         let res = sqlx::query(
             "INSERT INTO records (user_id, type, subdomain, ip, ip_location, request, created_at)
-             VALUES (?, 'HTTP', ?, ?, '', ?, ?)",
+             VALUES (?, 'HTTP', ?, ?, ?, ?, ?)",
         )
         .bind(user_id)
         .bind(&path)
         .bind(&ip)
+        .bind(&location)
         .bind(&dump)
         .bind(now_unix())
         .execute(&st.pool)
@@ -1149,4 +1193,35 @@ async fn main() -> Result<(), BoxError> {
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_format_strips_zero_segments() {
+        assert_eq!(format_region("中国|0|广东省|深圳|电信"), "中国 广东省 深圳 电信");
+        assert_eq!(format_region("美国|0|0|0|"), "美国");
+        assert_eq!(format_region("0|0|0|0|0"), "");
+        assert_eq!(format_region(""), "");
+    }
+
+    #[test]
+    fn private_and_v6_handling() {
+        assert_eq!(ip_location("127.0.0.1"), "内网");
+        assert_eq!(ip_location("192.168.1.2"), "内网");
+        assert_eq!(ip_location("10.0.0.9"), "内网");
+        assert_eq!(ip_location("172.16.5.5"), "内网");
+        assert_eq!(ip_location("100.100.1.1"), "内网"); // CGNAT
+        assert_eq!(ip_location("::1"), ""); // IPv6 暂不查询
+    }
+
+    #[test]
+    fn public_ip_lookup() {
+        let us = ip_location("8.8.8.8");
+        assert!(!us.is_empty(), "8.8.8.8 应有归属地, 实际为空");
+        let cn = ip_location("114.114.114.114");
+        assert!(!cn.is_empty(), "114.114.114.114 应有归属地, 实际为空");
+    }
 }

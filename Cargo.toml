@@ -12,6 +12,7 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 dotenvy = "0.15"
 argon2 = { version = "0.5", features = ["std"] }
 rand = "0.9"
+xdb-parse = "0.2"
 
 # Argon2 在 debug 构建下极慢，单独开优化
 [profile.dev.package.argon2]

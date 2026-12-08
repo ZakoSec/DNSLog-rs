@@ -234,6 +234,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "xdb-parse",
 ]
 
 [[package]]
@@ -1369,6 +1370,15 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "xdb-parse"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c7c50aa4a672631da2f7d4fff81de9f60f29c5a1ed8c1a53d7d3bce0969301d"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "yoke"

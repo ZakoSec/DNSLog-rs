@@ -38,6 +38,7 @@ type BoxError = Box<dyn Error + Send + Sync>;
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const ADMIN_HTML: &str = include_str!("../assets/admin.html");
+const ENV_EXAMPLE: &str = include_str!("../.env.example");
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -114,59 +115,22 @@ fn load_config() -> Result<Config, BoxError> {
     })
 }
 
-/// 首次启动初始化：无 .env 且未显式提供 ADMIN_PASSWORD 时，自动生成 .env（随机管理员密码）
-fn ensure_env_file() -> Result<(), BoxError> {
-    // 已通过环境变量显式提供密码，不需要生成 .env
-    if std::env::var("ADMIN_PASSWORD")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .is_some()
-    {
-        return Ok(());
+/// 首次启动初始化：确保 .env.example 模板存在；没有 .env 时提醒用户复制配置
+fn ensure_env_example() -> Result<(), BoxError> {
+    // 模板缺失时自动生成（内容内嵌自仓库 .env.example，保持一致）
+    if !std::path::Path::new(".env.example").exists() {
+        std::fs::write(".env.example", ENV_EXAMPLE)?;
+        println!("[init] 已生成配置模板 .env.example");
     }
-    // 已有 .env 则不动，保留用户自定义配置
-    if std::path::Path::new(".env").exists() {
-        return Ok(());
+    // 没有 .env 则提示复制后退出，避免用默认值裸跑
+    if !std::path::Path::new(".env").exists() {
+        eprintln!();
+        eprintln!("[init] 未检测到 .env 配置文件：");
+        eprintln!("  1. 复制模板:  cp .env.example .env");
+        eprintln!("  2. 编辑 .env，设置 ADMIN_PASSWORD（生产环境建议同时修改 DNS_DOMAIN）");
+        eprintln!("  3. 重新启动程序");
+        std::process::exit(1);
     }
-
-    let password = random_hex(16);
-    let content = format!(
-        r#"# DNSLog-rs 配置（首次启动自动生成，可按需修改）
-
-# HTTP 监听地址
-HTTP_ADDR=0.0.0.0:8000
-
-# DNS 监听地址。本机非 root 调试时改成 127.0.0.1:5353
-DNS_ADDR=0.0.0.0:53
-
-# 主域名（NS 记录指向本服务的域名）
-DNS_DOMAIN=demo.com
-
-# A 查询统一应答的 IPv4 地址
-DNS_ANSWER=127.0.0.1
-
-# 管理员账号（仅首次建库时写入 SQLite，之后修改此处不会覆盖已有账号）
-ADMIN_USERNAME=admin
-ADMIN_PASSWORD={password}
-ADMIN_SUBDOMAIN=admin
-
-# 管理后台路径段（最终地址为 /admin/<ADMIN_PATH>）。留空则首次启动自动生成随机路径段并保存
-ADMIN_PATH=
-
-# SQLite 数据库文件
-DATABASE_URL=sqlite://dnslog.db
-"#
-    );
-    std::fs::write(".env", &content)?;
-    // .env 含密码，收紧为仅所有者可读写
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(".env", std::fs::Permissions::from_mode(0o600));
-    }
-    dotenvy::dotenv().ok();
-    println!("[init] 未检测到 .env，已自动生成配置文件");
-    println!("[init] 管理员初始密码: {password} （已写入 .env，请妥善保存）");
     Ok(())
 }
 
@@ -1150,7 +1114,7 @@ fn build_router(state: AppState) -> Router {
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     dotenvy::dotenv().ok();
-    ensure_env_file()?;
+    ensure_env_example()?;
     let cfg = load_config()?;
 
     let pool = init_db(&cfg).await?;

@@ -18,6 +18,12 @@ Rust 编写的 DNSLog 平台：单文件可执行 + 原生 HTML 前端 + SQLite 
 ## 快速开始
 
 ```bash
+cargo run --release   # 首次启动自动生成 .env（随机管理员密码，打印在控制台）
+```
+
+也可手动配置后再启动（适合生产环境提前定好密码/域名）：
+
+```bash
 cp .env.example .env   # 修改 ADMIN_PASSWORD / DNS_DOMAIN
 cargo run --release
 ```

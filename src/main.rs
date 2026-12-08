@@ -93,7 +93,7 @@ fn env_or(key: &str, default: &str) -> String {
 fn load_config() -> Result<Config, BoxError> {
     let admin_password = env_or("ADMIN_PASSWORD", "");
     if admin_password.is_empty() {
-        return Err("必须在 .env 中设置 ADMIN_PASSWORD".into());
+        return Err("必须在 .env 或环境变量中设置 ADMIN_PASSWORD".into());
     }
     Ok(Config {
         http_addr: env_or("HTTP_ADDR", "0.0.0.0:8000"),
@@ -112,6 +112,62 @@ fn load_config() -> Result<Config, BoxError> {
             .filter(|s| !s.is_empty()),
         database_url: env_or("DATABASE_URL", "sqlite://dnslog.db"),
     })
+}
+
+/// 首次启动初始化：无 .env 且未显式提供 ADMIN_PASSWORD 时，自动生成 .env（随机管理员密码）
+fn ensure_env_file() -> Result<(), BoxError> {
+    // 已通过环境变量显式提供密码，不需要生成 .env
+    if std::env::var("ADMIN_PASSWORD")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .is_some()
+    {
+        return Ok(());
+    }
+    // 已有 .env 则不动，保留用户自定义配置
+    if std::path::Path::new(".env").exists() {
+        return Ok(());
+    }
+
+    let password = random_hex(16);
+    let content = format!(
+        r#"# DNSLog-rs 配置（首次启动自动生成，可按需修改）
+
+# HTTP 监听地址
+HTTP_ADDR=0.0.0.0:8000
+
+# DNS 监听地址。本机非 root 调试时改成 127.0.0.1:5353
+DNS_ADDR=0.0.0.0:53
+
+# 主域名（NS 记录指向本服务的域名）
+DNS_DOMAIN=demo.com
+
+# A 查询统一应答的 IPv4 地址
+DNS_ANSWER=127.0.0.1
+
+# 管理员账号（仅首次建库时写入 SQLite，之后修改此处不会覆盖已有账号）
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD={password}
+ADMIN_SUBDOMAIN=admin
+
+# 管理后台路径段（最终地址为 /admin/<ADMIN_PATH>）。留空则首次启动自动生成随机路径段并保存
+ADMIN_PATH=
+
+# SQLite 数据库文件
+DATABASE_URL=sqlite://dnslog.db
+"#
+    );
+    std::fs::write(".env", &content)?;
+    // .env 含密码，收紧为仅所有者可读写
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(".env", std::fs::Permissions::from_mode(0o600));
+    }
+    dotenvy::dotenv().ok();
+    println!("[init] 未检测到 .env，已自动生成配置文件");
+    println!("[init] 管理员初始密码: {password} （已写入 .env，请妥善保存）");
+    Ok(())
 }
 
 // ---------- 共享状态 ----------
@@ -1094,6 +1150,7 @@ fn build_router(state: AppState) -> Router {
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     dotenvy::dotenv().ok();
+    ensure_env_file()?;
     let cfg = load_config()?;
 
     let pool = init_db(&cfg).await?;

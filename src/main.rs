@@ -20,7 +20,7 @@ use argon2::{
 };
 use axum::{
     body::{to_bytes, Body},
-    extract::{rejection::JsonRejection, ConnectInfo, Path, Request, State},
+    extract::{rejection::JsonRejection, ConnectInfo, Form, Path, Request, State},
     http::{header, request::Parts, HeaderMap, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{Html, IntoResponse, Json, Response},
@@ -38,6 +38,7 @@ use sqlx::{
 type BoxError = Box<dyn Error + Send + Sync>;
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
+const SHELL_HTML: &str = include_str!("../assets/shell.html");
 const ADMIN_HTML: &str = include_str!("../assets/admin.html");
 const ENV_EXAMPLE: &str = include_str!("../.env.example");
 
@@ -584,13 +585,113 @@ fn err_resp(code: u16, msg: &str) -> Json<Value> {
     Json(json!({"code": code, "msg": msg, "data": null}))
 }
 
-async fn index() -> Response {
+// ---------- 页面会话：cookie 决定是否下发完整用户页 ----------
+
+const PAGE_SESSION_TTL_SECS: i64 = 7 * 24 * 3600;
+
+/// sid -> (token, created_at)；会话有效性跟随 token（用户被删/换 token 即失效）
+static PAGE_SESSIONS: LazyLock<Mutex<HashMap<String, (String, i64)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn issue_page_session(token: &str) -> String {
+    let sid = random_hex(16);
+    let mut map = PAGE_SESSIONS.lock().unwrap();
+    let now = now_unix();
+    // 顺带清理过期会话，防止无界增长
+    map.retain(|_, (_, t)| now - *t < PAGE_SESSION_TTL_SECS);
+    map.insert(sid.clone(), (token.to_string(), now));
+    sid
+}
+
+/// 有效会话返回对应 token（页面注入用），无效返回 None
+async fn page_session_token(pool: &SqlitePool, headers: &HeaderMap) -> Option<String> {
+    let sid = cookie_value(headers, "dnsid")?;
+    let (token, created) = {
+        let map = PAGE_SESSIONS.lock().unwrap();
+        map.get(&sid).cloned()?
+    };
+    if now_unix() - created >= PAGE_SESSION_TTL_SECS {
+        PAGE_SESSIONS.lock().unwrap().remove(&sid);
+        return None;
+    }
+    // token 仍有效（用户存在）才会话有效
+    let valid = sqlx::query_scalar::<_, i64>("SELECT id FROM users WHERE token = ? LIMIT 1")
+        .bind(&token)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+    valid.then_some(token)
+}
+
+fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    for pair in raw.split(';') {
+        let mut it = pair.trim().splitn(2, '=');
+        if it.next()? == name {
+            return it.next().map(str::to_string);
+        }
+    }
+    None
+}
+
+/// 把 token 以 JS 字面量安全注入页面（防 </script> 逃逸）
+fn inject_boot_token(html: &str, token: &str) -> String {
+    let lit = serde_json::to_string(token)
+        .unwrap_or_else(|_| "\"\"".into())
+        .replace('<', "\\u003c");
+    html.replacen("var BOOT = null;", &format!("var BOOT = {lit};"), 1)
+}
+
+async fn index(State(st): State<AppState>, headers: HeaderMap) -> Response {
     // 页面内嵌于二进制，升级后必须看到新版：禁用浏览器缓存
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Html(INDEX_HTML),
-    )
-        .into_response()
+    // 完整页面只对持有效会话者下发（token 随会话注入）；匿名访问只返回无特征的输入壳
+    match page_session_token(&st.pool, &headers).await {
+        Some(token) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Html(inject_boot_token(INDEX_HTML, &token)),
+        )
+            .into_response(),
+        None => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Html(SHELL_HTML),
+        )
+            .into_response(),
+    }
+}
+
+/// 壳页面表单提交入口：POST / 字段 t=token
+async fn index_submit(
+    State(st): State<AppState>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let token = form.get("t").map(|v| v.trim()).unwrap_or("");
+    let valid = !token.is_empty()
+        && sqlx::query_scalar::<_, i64>("SELECT id FROM users WHERE token = ? LIMIT 1")
+            .bind(token)
+            .fetch_optional(&st.pool)
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+    if valid {
+        let sid = issue_page_session(token);
+        let mut resp = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
+        if let Ok(val) =
+            format!("dnsid={sid}; Path=/; Max-Age={PAGE_SESSION_TTL_SECS}; SameSite=Lax").parse()
+        {
+            resp.headers_mut().insert(header::SET_COOKIE, val);
+        }
+        resp
+    } else {
+        // 无效：跳回壳页并带错误标记（壳页清存储后重新弹窗）
+        (
+            StatusCode::SEE_OTHER,
+            [(header::LOCATION, "/?e")],
+        )
+            .into_response()
+    }
 }
 
 #[derive(Deserialize)]
@@ -601,31 +702,42 @@ struct TokenReq {
 async fn verify_token(
     State(st): State<AppState>,
     payload: Result<Json<TokenReq>, JsonRejection>,
-) -> Json<Value> {
+) -> Response {
     let Json(req) = match payload {
         Ok(j) => j,
-        Err(_) => return err_resp(400, "Invalid request body"),
+        Err(_) => return err_resp(400, "Invalid request body").into_response(),
     };
     if req.token.is_empty() {
-        return err_resp(400, "Token cannot be empty");
+        return err_resp(400, "Token cannot be empty").into_response();
     }
     let row = sqlx::query_as::<_, (String,)>("SELECT subdomain FROM users WHERE token = ? LIMIT 1")
         .bind(&req.token)
         .fetch_optional(&st.pool)
         .await;
     match row {
-        Ok(Some((subdomain,))) => ok_resp(json!({
-            "subdomain": format!("{}.{}", subdomain, st.domain),
-            "token": req.token,
-        })),
+        Ok(Some((subdomain,))) => {
+            // 校验通过即建立页面会话，后续 GET / 下发完整页面
+            let sid = issue_page_session(&req.token);
+            let mut resp = ok_resp(json!({
+                "subdomain": format!("{}.{}", subdomain, st.domain),
+                "token": req.token,
+            }))
+            .into_response();
+            if let Ok(val) =
+                format!("dnsid={sid}; Path=/; Max-Age={PAGE_SESSION_TTL_SECS}; SameSite=Lax").parse()
+            {
+                resp.headers_mut().insert(header::SET_COOKIE, val);
+            }
+            resp
+        }
         Ok(None) => {
             // 失败加少量延迟，提高穷举 token 的成本
             tokio::time::sleep(Duration::from_millis(150)).await;
-            Json(json!({"code": 401, "msg": "Invalid token", "data": null}))
+            Json(json!({"code": 401, "msg": "Invalid token", "data": null})).into_response()
         }
         Err(e) => {
             eprintln!("[api] verifyToken 查询失败: {e}");
-            err_resp(500, "database error")
+            err_resp(500, "database error").into_response()
         }
     }
 }
@@ -1288,7 +1400,7 @@ fn build_router(state: AppState) -> Router {
         ));
 
     Router::new()
-        .route("/", get(index))
+        .route("/", get(index).post(index_submit))
         .route("/api/verifyToken", post(verify_token))
         .route("/admin/{path}", any(admin_page))
         .route("/admin/{path}/api/login", any(admin_login))

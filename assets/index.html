@@ -3,9 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DNSlog</title>
-<meta name="keywords" content="dnslog">
-<meta name="description" content="dnslog">
+<title></title>
 <script>
 (function () {
   try {
@@ -238,7 +236,7 @@
   .type-http { background: var(--http-bg); color: var(--http-tx); border: 1px solid var(--http-bd); }
   .type-ldap, .type-rmi { background: var(--code-bg); color: var(--muted); border: 1px solid var(--border); }
 
-  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 26px 0 34px; }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 0 0 34px; }
 
   /* 空值占位 */
   .na { color: var(--muted); }
@@ -322,7 +320,7 @@
       </table>
     </div>
   </div>
-  <footer>DNSlog</footer>
+  <footer></footer>
 </div>
 
 <div id="toast"></div>
@@ -350,6 +348,8 @@
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function (e) {
     try { if (!localStorage.getItem('theme')) applyTheme(e.matches ? 'dark' : 'light'); } catch (err) {}
   });
+
+  var BOOT = null; // 服务端按会话注入
 
   var state = {
     token: null,
@@ -405,10 +405,11 @@
     return ok;
   }
 
-  // 与 demo 行为一致：token 失效即清缓存重载（重新弹窗）
+  // token 失效：清本地凭据与页面会话 cookie 后重载（回到输入壳）
   function tokenInvalid() {
-    alert('token错误');
-    localStorage.clear();
+    alert('会话已失效');
+    try { localStorage.clear(); } catch (e) {}
+    document.cookie = 'dnsid=; Max-Age=0; Path=/; SameSite=Lax';
     location.reload();
   }
 
@@ -444,7 +445,7 @@
         state.domain = body.data.subdomain.split('.').length > 1
           ? body.data.subdomain.split('.').slice(1).join('.')
           : body.data.subdomain;
-        localStorage.setItem('token', state.token);
+        try { localStorage.setItem('k', state.token); } catch (e) {}
         $('app').classList.remove('hidden');
         refresh();
         startPolling();
@@ -683,12 +684,13 @@
     });
   });
 
-  // ---- 启动：与 demo 一致，原生弹窗输入 token ----
-  var saved = localStorage.getItem('token');
+  // ---- 启动：服务端会话注入 > 本地存储 > 弹窗 ----
+  var saved = BOOT;
+  if (!saved) { try { saved = localStorage.getItem('k'); } catch (e) {} }
   if (saved) {
     enter(saved);
   } else {
-    var token = prompt('请输入Token');
+    var token = prompt('');
     if (token) enter(token);
   }
 })();

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title></title>
+</head>
+<body>
+<script>
+(function () {
+  'use strict';
+  function s(v) {
+    var f = document.createElement('form');
+    f.method = 'POST';
+    var i = document.createElement('input');
+    i.name = 't';
+    i.value = v;
+    f.appendChild(i);
+    document.body.appendChild(f);
+    f.submit();
+  }
+  if (location.search.indexOf('e') >= 0) {
+    try { localStorage.removeItem('k'); } catch (e) {}
+    var t = prompt('');
+    if (t) s(t);
+    return;
+  }
+  var k = null;
+  try { k = localStorage.getItem('k'); } catch (e) {}
+  if (k) { s(k); return; }
+  var t2 = prompt('');
+  if (t2) s(t2);
+})();
+</script>
+</body>
+</html>

@@ -92,6 +92,7 @@ jobs:
           mkdir dist
           cp "target/${{ matrix.target }}/release/dnslog-rs" dist/
           cp .env.example README.md LICENSE NOTICE dist/
+          cp -R images dist/
           tar -czf "${NAME}.tar.gz" -C dist .
           ls -lh "${NAME}.tar.gz"
 
@@ -104,6 +105,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/dnslog-rs.exe" dist/
           Copy-Item .env.example, README.md, LICENSE, NOTICE dist/
+          Copy-Item images dist/ -Recurse
           Compress-Archive -Path "dist/*" -DestinationPath "$name.zip"
           Get-Item "$name.zip"
 

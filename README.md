@@ -11,6 +11,11 @@ Rust 编写的自托管 DNSLog / HTTP 回连记录平台，用于盲注、SSRF �
 - **实时控制台**：增量刷新、类型筛选、复制随机域名、payload 和 Agent 接入提示词。
 - **跨平台分发**：Linux x86_64 / ARM64、macOS Intel / Apple Silicon、Windows x86_64。
 
+## 平台截图
+
+![用户控制台](images/dashboard.png)
+![管理后台](images/admin.png)
+
 ## 快速开始
 
 从 [Releases](https://github.com/ZakoSec/DNSLog-rs/releases) 下载对应平台的包，解压后执行：

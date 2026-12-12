@@ -83,7 +83,7 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-musl'
         run: cargo zigbuild --release --locked --target aarch64-unknown-linux-musl
 
-      # 打包：二进制（前端 HTML 已 include_str 内嵌）+ .env.example + README
+      # 打包：二进制、配置模板、说明与许可证声明
       - name: Package (unix)
         if: runner.os != 'Windows'
         run: |
@@ -91,7 +91,7 @@ jobs:
           NAME="DNSLog-rs-${VERSION}-${{ matrix.target }}"
           mkdir dist
           cp "target/${{ matrix.target }}/release/dnslog-rs" dist/
-          cp .env.example README.md dist/
+          cp .env.example README.md LICENSE NOTICE dist/
           tar -czf "${NAME}.tar.gz" -C dist .
           ls -lh "${NAME}.tar.gz"
 
@@ -103,7 +103,7 @@ jobs:
           $name = "DNSLog-rs-$version-${{ matrix.target }}"
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/dnslog-rs.exe" dist/
-          Copy-Item .env.example, README.md dist/
+          Copy-Item .env.example, README.md, LICENSE, NOTICE dist/
           Compress-Archive -Path "dist/*" -DestinationPath "$name.zip"
           Get-Item "$name.zip"
 

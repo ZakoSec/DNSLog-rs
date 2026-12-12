@@ -1,153 +1,165 @@
 # DNSLog-rs
 
+[![Checks](https://github.com/ZakoSec/DNSLog-rs/actions/workflows/check.yml/badge.svg)](https://github.com/ZakoSec/DNSLog-rs/actions/workflows/check.yml)
 [![Release](https://github.com/ZakoSec/DNSLog-rs/actions/workflows/release.yml/badge.svg)](https://github.com/ZakoSec/DNSLog-rs/actions/workflows/release.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-Rust 编写的 DNSLog 平台：单文件可执行 + 原生 HTML 前端 + SQLite 持久化。
+Rust 编写的自托管 DNSLog / HTTP 回连记录平台，用于盲注、SSRF 等带外验证。单个可执行文件内嵌前端与 IPv4 归属地数据库，使用 SQLite 持久化，无需额外部署前端或数据库服务。
 
-## 功能
-
-- **UDP DNS 服务**：记录命中主域名的解析查询，A 查询统一应答固定 IP
-- **用户观察页 `/`**：原生弹窗输入 token 进入；token 由管理员生成（1–256 个无空格的可见 ASCII 字符）
-- **管理后台**：随机路径（默认自动生成，可用 `.env` 配置），账号密码登录，创建/删除用户 token
-- **HTTP 打点捕获**：访问 `/<子域名>/任意路径` 即记录请求头及请求体（SSRF 验证）；请求体超过 64 KiB、超时或读取失败时明确标记省略原因
-- **API**：token 鉴权接口（`getDnsData` / `verifyDns` / `bulkVerifyDns` / `verifyHttp` 等）
-- **一键复制提示词**：控制台可复制一段完整的 Agent 接入提示词（含 API 用法与 curl 示例）
-- **持久化**：用户、token 与记录存 SQLite，重启不丢；每用户自动保留最近 5000 条
-- **隐蔽性**：管理后台路径与鉴权失败一律返回 404，与不存在的页面无法区分；用户页完整界面仅对有效 token 会话下发，匿名访问只返回无特征的输入壳
-- **IP 归属地**：内嵌 ip2region 离线数据（IPv4），记录自动标注来源地；内网 IP 标记「内网」，查询不经过任何第三方 API
+- **DNS / HTTP 记录**：用户专属子域名、请求报文查看、离线 IP 归属地。
+- **多用户管理**：token 鉴权、随机后台路径、用户创建与删除。
+- **实时控制台**：增量刷新、类型筛选、复制随机域名、payload 和 Agent 接入提示词。
+- **跨平台分发**：Linux x86_64 / ARM64、macOS Intel / Apple Silicon、Windows x86_64。
 
 ## 快速开始
 
-首次启动会自动生成配置模板 `.env.example`；未通过环境变量配置管理员密码且没有 `.env` 时会提示复制：
+从 [Releases](https://github.com/ZakoSec/DNSLog-rs/releases) 下载对应平台的包，解压后执行：
 
 ```bash
-cp .env.example .env   # 修改 ADMIN_PASSWORD / DNS_DOMAIN
-cargo run --release
+cp .env.example .env
+# 编辑 .env：设置 ADMIN_PASSWORD，本机调试将 DNS_ADDR 改为 127.0.0.1:15353
+./dnslog-rs
 ```
 
-启动后控制台输出：
+Windows 使用 `.\dnslog-rs.exe`。发布包附带 `SHA256SUMS`；Linux 可在下载目录运行 `sha256sum --ignore-missing -c SHA256SUMS` 校验。
 
-```
-[http] 用户入口: http://127.0.0.1:8000/ （输入 token 访问）
-[admin] 管理后台: http://127.0.0.1:8000/admin/admin-becbafcaaa071ca2
-```
-
-生产部署（监听 53 端口需 root）：
+从源码构建需 Rust stable 和 C 编译工具链：
 
 ```bash
-cargo build --release
-sudo DNS_ADDR=0.0.0.0:53 ./target/release/dnslog-rs
+git clone https://github.com/ZakoSec/DNSLog-rs.git
+cd DNSLog-rs
+cargo build --release --locked
+cp .env.example .env
+# 编辑 .env 后启动
+./target/release/dnslog-rs
 ```
 
-### 预编译下载
+程序会输出用户入口与管理后台地址。配置和数据库的相对路径以工作目录为准；环境变量优先于 `.env`。
 
-推送 `Releases` 分支后，GitHub Actions 会自动交叉编译打包（Linux/macOS/Windows，含 Linux 静态 musl 版）并发布到 [GitHub Releases](https://github.com/ZakoSec/DNSLog-rs/releases)：版本号取自 `Cargo.toml`，Release 说明自动汇总提交记录。发布新版本只需改版本号后推送到 `Releases` 分支。
+## 使用
 
-## 使用流程
+1. 打开日志中的管理后台地址，用管理员账号密码登录。
+2. 创建用户 token 和子域名，例如 `alice`；推荐使用后台随机生成的 token。
+3. 用户打开 `/` 输入 token，复制随机域名用于验证，并查看回连记录。
 
-1. 打开控制台输出的管理后台地址，用 `.env` 中的管理员账号登录
-2. 在「创建用户」里生成 token（可自定义 1–256 个无空格的可见 ASCII 字符，或点随机生成；子域名留空自动生成）
-3. 把 token 发给用户；用户打开 `http://<host>/`，弹窗输入 token 即可看到自己的解析记录
-4. 记录页支持：类型筛选（DNS/HTTP）、3 秒自动刷新、复制随机子域名（附 Log4j/Fastjson/SSRF/LDAP/RMI payload）、一键复制 Agent 提示词、清空记录、HTTP 报文展开
-5. 管理后台支持：统计卡片（用户/记录数/主域名）、用户搜索、token 点击复制
+假设 `DNS_DOMAIN=log.example.com`，已创建用户 `alice`，本机 DNS 监听 15353：
 
-## 配置项（.env）
+```bash
+# DNS 回连：默认应答 127.0.0.1，并产生记录
+dig @127.0.0.1 -p 15353 probe.alice.log.example.com A +short
+
+# HTTP 回连：返回 404，但会产生记录
+curl -i 'http://127.0.0.1:8000/alice/probe?source=demo'
+```
+
+HTTP 按**路径第一段**匹配用户，不按 Host 匹配。`verifyHttp` 查询时只传 `/alice/probe`，不带域名或查询参数。
+
+## 公网部署
+
+以 `log.example.com` 和服务器地址 `203.0.113.10` 为例，在父域 DNS 平台添加：
+
+| 名称 | 类型 | 值 |
+|---|---|---|
+| `ns1.example.com` | A | `203.0.113.10` |
+| `log.example.com` | NS | `ns1.example.com` |
+
+服务端设置 `DNS_DOMAIN=log.example.com`、`DNS_ADDR=0.0.0.0:53`，放行 UDP 53。需要 HTTP 回连时，将 `DNS_ANSWER` 设为可访问 HTTP 服务的地址。示例域名与 IP 均需替换。
+
+Web 建议通过反向代理提供 HTTPS，应用监听 `127.0.0.1:8000` 并设置 `COOKIE_SECURE=true`。代理应保留路径、请求体和原始 404 响应。Linux 绑定 53 端口可授予 `CAP_NET_BIND_SERVICE`。
+
+## 配置
+
+完整模板见 [.env.example](.env.example)，变更后重启生效。
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `HTTP_ADDR` | `0.0.0.0:8000` | Web/API 监听地址 |
-| `DNS_ADDR` | `0.0.0.0:53` | UDP DNS 监听地址（本机调试建议非 53/5353 端口，5353 是 mDNS） |
-| `DNS_DOMAIN` | `demo.com` | 主域名，NS 记录需指向本服务 |
-| `DNS_ANSWER` | `127.0.0.1` | A 查询统一应答 IP |
-| `ADMIN_USERNAME` | `admin` | 管理员用户名（仅首次建库时写入） |
-| `ADMIN_PASSWORD` | 无，必填 | 管理员密码；启动时同步，拒绝模板密码 `change-me` |
-| `ADMIN_SUBDOMAIN` | `admin` | 管理员对应子域名 label |
-| `ADMIN_PATH` | 留空随机 | 管理后台路径段，最终地址 `/admin/<ADMIN_PATH>`；留空则首次启动随机生成并持久化 |
-| `COOKIE_SECURE` | `false` | HTTPS 部署设为 `true`，页面会话 cookie 仅通过 HTTPS 发送 |
-| `DATABASE_URL` | `sqlite://dnslog.db` | SQLite 文件路径 |
+| `HTTP_ADDR` | `0.0.0.0:8000` | Web、API 与 HTTP 打点监听地址 |
+| `DNS_ADDR` | `0.0.0.0:53` | UDP DNS 监听地址；本机推荐 `127.0.0.1:15353` |
+| `DNS_DOMAIN` | `demo.com` | 主域名 |
+| `DNS_ANSWER` | `127.0.0.1` | 域内 A 查询统一返回的 IPv4 地址 |
+| `ADMIN_USERNAME` | `admin` | 管理员用户名；修改不会撤销原管理员账号 |
+| `ADMIN_PASSWORD` | 必填 | 不能留空或使用 `change-me`；变更时同步密码并轮换管理员 token |
+| `ADMIN_SUBDOMAIN` | `admin` | 新建管理员使用的子域名，已有账号不自动更新 |
+| `ADMIN_PATH` | 自动生成 | 后台地址为 `/admin/<ADMIN_PATH>`；随机值保存在数据库 |
+| `COOKIE_SECURE` | `false` | HTTPS 部署设为 `true`，HTTP 本机调试保持 `false` |
+| `DATABASE_URL` | `sqlite://dnslog.db` | SQLite 数据库地址 |
 
-> 管理员密码以配置为准：修改 `ADMIN_PASSWORD` 后重启即自动同步到数据库并撤销旧管理员 token，无需删除 `dnslog.db`，用户与记录均保留。后台需要重新登录；使用管理员 token 的 API 客户端也需要更新凭据。
+用户 token 为 1–256 个无空格的可见 ASCII 字符；子域名为 1–63 个字母、数字或连字符，首尾不能是连字符。token 与子域名分别唯一。
 
 ## API
 
-用户接口用 `token` 请求头鉴权（token 即管理后台发放的值）：
+用户接口使用 `token` 请求头鉴权。`verifyToken` 的 token 放在 JSON 中；`logout` 使用页面 cookie，不撤销长期 API token。
+
+| 方法 | 路径 | 输入 / 作用 |
+|---|---|---|
+| POST | `/api/verifyToken` | `{"token":"..."}`，返回用户子域名并建立页面会话 |
+| GET | `/api/records` | 最近 1000 条记录摘要，不含报文 |
+| GET | `/api/records?after=<cursor>` | 增量读取，每页最多 1000 条 |
+| GET | `/api/records/<Id>` | 获取自己的单条记录报文 |
+| GET | `/api/getDnsData` | 最近 1000 条完整记录，兼容旧客户端 |
+| POST | `/api/verifyDns` | `{"query":"完整域名"}` |
+| POST | `/api/bulkVerifyDns` | `{"subdomain":["域名1","域名2"]}` |
+| POST | `/api/verifyHttp` | `{"query":"/alice/probe"}` |
+| POST | `/api/bulkVerifyHttp` | `{"query":["/alice/one","/alice/two"]}` |
+| POST | `/api/clean` | 清空自己的记录 |
+| POST | `/api/getDnsData_clear` | 返回并删除自己的全部保留记录 |
+| POST | `/api/logout` | 撤销当前页面会话 |
 
 ```bash
-# 验证 token，返回对应子域名
-curl -s -X POST http://127.0.0.1:8000/api/verifyToken \
-  -H 'content-type: application/json' -d '{"token":"mytoken123"}'
+BASE_URL='http://127.0.0.1:8000'
+TOKEN='replace-with-your-user-token'
 
 # 查询记录
-curl -s http://127.0.0.1:8000/api/getDnsData -H "token: mytoken123"
+curl -sS "$BASE_URL/api/records" -H "token: $TOKEN"
+
+# 验证 DNS 回连，域名替换为自己的测试域名
+curl -sS "$BASE_URL/api/verifyDns" \
+  -H "token: $TOKEN" -H 'Content-Type: application/json' \
+  --data '{"query":"probe.alice.log.example.com"}'
 ```
 
-其余：`/api/clean`、`/api/getDnsData_clear`、`/api/verifyDns`、`/api/bulkVerifyDns`、`/api/verifyHttp`、`/api/bulkVerifyHttp`。
+- 响应通常为 `{"code":200,"msg":"success","data":...}`。部分兼容接口使用 HTTP 200 返回业务错误，需同时检查 HTTP 状态和 `code`。
+- 验证接口精确匹配记录；DNS 域名使用小写、无末尾点。单条未命中时 `data=null`，批量结果去重，空结果也为 `null`。
+- 增量列表的 `data` 包含 `records`、`cursor`、`minId`、`hasMore`。保存 `cursor` 用于下次请求；`hasMore=true` 时继续翻页。首次不带 `after` 取最近 1000 条，`after=0` 从当前最早保留记录开始。
+- 按 `Id` 合并记录，删除本地 ID 小于 `minId` 的项；`minId=0` 时清空本地列表。`Time` 为 Unix 秒级时间戳。
 
-管理接口挂在 `/admin/<ADMIN_PATH>/api/` 下（登录 `POST login`、用户增删查 `GET/POST users`、`DELETE users/{id}`），未授权访问一律 404。
+管理接口前缀为 `/admin/<ADMIN_PATH>/api`，除登录外需管理员 token：
 
-## 验证
+| 方法 | 相对路径 | 输入 / 作用 |
+|---|---|---|
+| POST | `/login` | `{"username":"admin","password":"..."}`，返回管理员 token |
+| GET | `/users` | 用户列表与记录数量 |
+| POST | `/users` | `{"token":"...","subdomain":"alice"}`；子域名留空自动生成 |
+| DELETE | `/users/<id>` | 删除普通用户及其记录，禁止删除管理员 |
 
-```bash
-dig @127.0.0.1 -p 15353 test.alice.demo.com A +short   # 127.0.0.1
-curl -s http://127.0.0.1:8000/alice/anything            # 404，但产生 HTTP 记录
-```
+未授权管理接口返回 404；用户接口无效 token 返回 HTTP 401；登录过于频繁或校验并发已满时返回 429。
 
-### 增量记录接口
+## 运行说明
 
-旧版 `getDnsData` 等接口保持原有格式。控制台改用以下接口（均需 `token` 请求头）：
+- **记录保留**：每用户保留最近 5000 条，控制台展示最近 1000 条。DNS 先应答再批量落库；队列满、写库失败或进程异常退出时可能丢失记录，需关注日志。
+- **协议限制**：DNS 仅提供 UDP 和固定 A 应答，域外查询返回 REFUSED；暂不支持 TCP DNS、自定义 TXT/AAAA。
+- **HTTP 报文**：请求体上限 64 KiB、读取期限 5 秒；超限或失败时保存省略标记，二进制内容按文本有损展示。
+- **来源 IP**：DNS 通常显示递归解析器出口；HTTP 经过反向代理时通常显示代理 IP。IPv6 暂无归属地。
+- **凭据撤销**：管理员改密码并重启后旧 token 失效；后台退出仅清理浏览器凭据。普通用户更换 token 需删除后重建，记录也会被删除。
+- **备份升级**：保留 `.env` 与数据库，从相同目录启动新二进制。运行中的 SQLite 使用在线备份；停服复制时保留尚存的 WAL，不要只复制主 `.db` 文件。
 
-- `GET /api/records`：首次返回最近 1000 条记录，按 ID 升序排列，不包含 HTTP 报文。
-- `GET /api/records?after=<cursor>`：返回游标之后的记录，每页最多 1000 条；`hasMore` 为 `true` 时继续使用返回的游标读取。
-- `GET /api/records/<Id>`：按需获取单条记录的 `Request`，只能读取当前用户的记录，不存在或无权限时返回 404。
-
-列表响应示例：
-
-```json
-{
-  "code": 200,
-  "msg": "success",
-  "data": {
-    "records": [{"Id": 42, "Type": "HTTP", "Subdomain": "/alice/test", "Ipaddress": "127.0.0.1", "IpLocation": "内网", "Time": 1700000000, "HasRequest": true}],
-    "cursor": 42,
-    "minId": 1,
-    "hasMore": false
-  }
-}
-```
-
-`minId` 为当前用户仍保留的最小记录 ID；客户端应移除本地更旧的记录，值为 0 时清空本地列表。ID 在所有用户之间共享，允许出现间隔。记录按插入后保持不变处理；客户端需保留自己上次取得的游标。
-
-### DNS 写入与过载行为
-
-DNS 应答与数据库写入分离：记录进入容量为 4096 的内存队列，后台最多聚合 128 条或等待 20ms，在一个事务内写入，每批对涉及的用户执行一次保留量清理。用户归属与 IP 归属地在批次内复用查询结果。记录可能在 DNS 应答后稍晚可见。
-
-队列满时继续应答 DNS，但丢弃新记录并输出累计丢弃数量；数据库写入失败时会记录该批丢弃数量。队列不持久化，进程异常退出时未写入的记录会丢失。
-
-### 开发检查
+## 开发与发布
 
 ```bash
 cargo fmt --check
-cargo test --offline --locked
-cargo clippy --offline --locked --all-targets -- -D warnings
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 node --test tests/frontend.test.cjs
-cargo build --offline --locked
+cargo build --locked
 python3 tests/smoke.py
 ```
 
-前端测试使用 Node.js 内置测试工具，无需安装 npm 依赖。联调脚本使用 Python 标准库，启动临时本机端口并创建独立的临时数据库，结束后关闭进程并清理数据。
+前端测试无需 npm 依赖，联调脚本使用 Python 标准库与临时数据库。推送 `main` 或创建 PR 运行检查；推送 `Releases` 在检查通过后构建五个平台的发布包。版本取自 `Cargo.toml`，需同步 `Cargo.lock`；手动触发只生成 Actions 产物。
 
-## 0.3.3 升级说明
+## 致谢
 
-- 直接替换二进制，沿用原数据库和配置。更改管理员密码会轮换管理员 token；密码不变则保留原 token。
-- `.env.example` 不再包含可用默认密码；现有配置若仍使用 `change-me`，必须先修改。
-- 页面会话使用 HttpOnly cookie，退出通过 `POST /api/logout` 在服务端撤销会话。HTTPS 部署请设置 `COOKIE_SECURE=true`。
-- 管理 API 仍使用长期 token；后台退出会清理当前浏览器的 token，撤销已泄露的管理员 token 请修改管理员密码并重启。用户 token 通过删除并重新创建用户更换。
-- DNS 仅对配置域名及其子域名提供权威应答，域外查询返回 REFUSED；暂只提供 UDP 和 A 记录，不支持 TCP DNS、自定义 TXT/AAAA。
-- 发布前自动执行格式检查、Rust/前端测试和 Clippy；下载包提供 `SHA256SUMS`。
+感谢 [lanyi](https://github.com/lanyi1998) 提供的项目思路。
 
-## 后续规划
+## 许可证
 
-- IPv6 归属地查询
-- 自定义 A/TXT 记录
-- 记录导出（CSV）
-- 多协议识别（LDAP/RMI）
+本项目采用 [Apache-2.0](LICENSE)，版权声明见 [NOTICE](NOTICE)。第三方依赖及 IP 数据遵循各自的授权条款。

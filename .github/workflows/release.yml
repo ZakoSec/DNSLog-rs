@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -20,7 +20,11 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  checks:
+    uses: ./.github/workflows/check.yml
+
   build:
+    needs: checks
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -118,6 +122,8 @@ jobs:
     name: Publish Release
     runs-on: ubuntu-latest
     needs: build
+    permissions:
+      contents: write
     if: github.ref == 'refs/heads/Releases'
     steps:
       - uses: actions/checkout@v4
@@ -133,10 +139,18 @@ jobs:
           merge-multiple: true
           path: dist
 
+      - name: Generate SHA256 checksums
+        working-directory: dist
+        run: sha256sum DNSLog-rs-* > SHA256SUMS
+
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
           name: DNSLog-rs v${{ steps.ver.outputs.version }}
-          files: dist/DNSLog-rs-*
+          target_commitish: ${{ github.sha }}
+          files: |
+            dist/DNSLog-rs-*
+            dist/SHA256SUMS
+          fail_on_unmatched_files: true
           generate_release_notes: true

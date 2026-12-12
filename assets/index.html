@@ -362,6 +362,9 @@
     filter: 'all',
     timer: null,
     inFlight: false,
+    records: [],
+    cursor: null,
+    generation: 0,
     expanded: {} // 记录 key -> true，报文展开状态跨自动刷新保留
   };
 
@@ -412,9 +415,9 @@
   // token 失效：清本地凭据与页面会话 cookie 后重载（回到输入壳）
   function tokenInvalid() {
     alert('会话已失效');
-    try { localStorage.clear(); } catch (e) {}
-    document.cookie = 'dnsid=; Max-Age=0; Path=/; SameSite=Lax';
-    location.reload();
+    try { localStorage.removeItem('k'); } catch (e) {}
+    fetch('/api/logout', { method: 'POST' }).then(function () { location.reload(); })
+      .catch(function () { location.reload(); });
   }
 
   function startPolling() {
@@ -453,25 +456,50 @@
         $('app').classList.remove('hidden');
         refresh();
         startPolling();
-      } else {
+      } else if (body.code === 401 || body.code === 400) {
         tokenInvalid();
+      } else {
+        toast('服务暂不可用，请刷新重试');
       }
-    }).catch(function () { tokenInvalid(); });
+    }).catch(function () { toast('连接失败，请刷新重试'); });
   }
 
   function refresh() {
     if (state.inFlight || !state.token) return;
     state.inFlight = true;
-    api('/api/getDnsData').then(function (body) {
-      if (body.code === 200) renderRecords(body.data || []);
+    var generation = state.generation;
+    var path = '/api/records' + (state.cursor === null ? '' : '?after=' + state.cursor);
+    var hasMore = false;
+    api(path).then(function (body) {
+      if (generation !== state.generation || body.code !== 200) return;
+      var page = body.data;
+      var incoming = page.records || [];
+      var retained = page.minId
+        ? state.records.filter(function (r) { return r.Id >= page.minId; }) : [];
+      var changed = incoming.length > 0 || retained.length !== state.records.length;
+      state.records = retained.concat(incoming).slice(-1000);
+      state.cursor = page.cursor;
+      hasMore = page.hasMore;
+      var ids = new Set(state.records.map(function (r) { return String(r.Id); }));
+      Object.keys(state.expanded).forEach(function (key) {
+        if (!ids.has(key)) delete state.expanded[key];
+      });
+      if (changed) renderRecords(state.records);
     }).catch(function () { /* 静默，下轮轮询重试 */ })
-      .finally(function () { state.inFlight = false; });
+      .finally(function () {
+        state.inFlight = false;
+        if (hasMore) refresh();
+      });
   }
 
   function clearRecords() {
     if (!confirm('确定清空所有记录？')) return;
     api('/api/clean').then(function (body) {
       if (body.code === 200) {
+        state.generation++;
+        state.cursor = null;
+        state.records = [];
+        state.expanded = {};
         renderRecords([]);
         $('randDomain').classList.add('hidden');
         $('payloads').classList.add('hidden');
@@ -510,6 +538,10 @@
     });
   }
 
+  function shellQuote(value) {
+    return "'" + String(value).replace(/'/g, "'\\''") + "'";
+  }
+
   function buildAgentPrompt() {
     var origin = location.origin;
     var label = state.subdomain.split('.')[0];
@@ -526,9 +558,9 @@
       '1. 每个测试点生成独立随机子域名: <随机5-8位小写字母数字>.' + state.subdomain,
       '2. 将其嵌入 payload（DNS 外带: Log4j/Fastjson/RCE 等；HTTP 回连: ' + origin + '/' + label + '/<随机串>）',
       '3. 触发后验证是否回连:',
-      '   curl -s -X POST ' + origin + '/api/verifyDns -H "token: ' + state.token + '" -H "content-type: application/json" -d \'{"query":"<完整随机子域名>"}\'',
+      '   curl -s -X POST ' + origin + '/api/verifyDns -H ' + shellQuote('token: ' + state.token) + ' -H "content-type: application/json" -d \'{"query":"<完整随机子域名>"}\'',
       '   返回 code=200 且 data 非空即为已回连（HTTP 回连用 /api/verifyHttp，query 传路径）',
-      '4. 查看全部记录: curl -s ' + origin + '/api/getDnsData -H "token: ' + state.token + '"',
+      '4. 查看全部记录: curl -s ' + origin + '/api/getDnsData -H ' + shellQuote('token: ' + state.token),
       '',
       '## API 一览（除 verifyToken 外均需请求头 token: ' + state.token + '）',
       '- POST /api/verifyToken {"token":"..."} → 校验 token，返回子域名',
@@ -575,10 +607,10 @@
       return;
     }
     list.forEach(function (r) {
-      // 稳定 key：不含数组下标，刷新/新记录到达时已展开的报文不丢失状态
-      var key = r.Type + '|' + r.Subdomain + '|' + r.Time;
+      // 数据库 ID 唯一标识记录，同秒同路径的请求也能独立展开
+      var key = String(r.Id);
       tbody.appendChild(buildRow(r, key));
-      if (r.Type === 'HTTP' && r.Request) tbody.appendChild(buildDetailRow(r, key));
+      if (r.Type === 'HTTP' && r.HasRequest) tbody.appendChild(buildDetailRow(r, key));
     });
   }
 
@@ -589,7 +621,7 @@
     var tdSub = document.createElement('td');
     tdSub.className = 'sub';
     tdSub.textContent = r.Subdomain;
-    if (r.Type === 'HTTP' && r.Request) {
+    if (r.Type === 'HTTP' && r.HasRequest) {
       var toggle = document.createElement('a');
       toggle.href = '#';
       toggle.className = 'req-toggle';
@@ -600,6 +632,18 @@
         if (detail) {
           detail.classList.toggle('hidden');
           state.expanded[key] = !detail.classList.contains('hidden');
+          if (state.expanded[key] && r.Request === undefined && !r.loading) {
+            r.loading = true;
+            detail.querySelector('pre').textContent = '加载中…';
+            api('/api/records/' + r.Id).then(function (body) {
+              if (body.code !== 200) throw new Error('request unavailable');
+              r.Request = body.data.Request;
+              renderRecords(state.records);
+            }).catch(function () {
+              var current = document.querySelector('tr.detail[data-key="' + key + '"] pre');
+              if (current) current.textContent = '报文加载失败，请收起后重试';
+            }).finally(function () { r.loading = false; });
+          }
         }
       });
       tdSub.appendChild(toggle);
@@ -635,7 +679,7 @@
     var td = document.createElement('td');
     td.colSpan = 5;
     var pre = document.createElement('pre');
-    pre.textContent = r.Request;
+    pre.textContent = r.Request === undefined ? (r.loading ? '加载中…' : '') : r.Request;
     td.appendChild(pre);
     tr.appendChild(td);
     return tr;
@@ -652,8 +696,11 @@
       localStorage.removeItem('k');
       localStorage.removeItem('token');
     } catch (e) {}
-    document.cookie = 'dnsid=; Max-Age=0; Path=/; SameSite=Lax';
-    location.replace('/');
+    fetch('/api/logout', { method: 'POST' }).then(function (res) {
+      if (!res.ok) throw new Error('logout failed');
+      location.replace('/');
+    })
+      .catch(function () { toast('退出失败，请重试'); });
   });
 
   // ---- 截断单元格悬浮提示 ----
@@ -693,7 +740,7 @@
       document.querySelectorAll('.filters .chip').forEach(function (c) { c.classList.remove('active'); });
       chip.classList.add('active');
       state.filter = chip.dataset.filter;
-      refresh();
+      renderRecords(state.records);
     });
   });
 

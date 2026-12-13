@@ -21,7 +21,7 @@ use argon2::{
 use axum::{
     body::{to_bytes, Body},
     extract::{rejection::JsonRejection, ConnectInfo, Form, Path, Query, Request, State},
-    http::{header, request::Parts, HeaderMap, Method, StatusCode, Uri},
+    http::{header, request::Parts, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{Html, IntoResponse, Json, Response},
     routing::{any, delete, get, post},
@@ -315,6 +315,9 @@ impl LoginLimiter {
 static LOGIN_HASH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 static LOGIN_LIMITER: LazyLock<LoginLimiter> = LazyLock::new(LoginLimiter::new);
+
+/// 用户 token 校验（verifyToken / POST /）失败限流：参数与登录限流一致，实例独立
+static TOKEN_LIMITER: LazyLock<LoginLimiter> = LazyLock::new(LoginLimiter::new);
 
 /// 用于抹平「用户名不存在时跳过 argon2」的时序差异，防止枚举管理员用户名
 static DUMMY_HASH: LazyLock<String> =
@@ -806,11 +809,38 @@ async fn index(State(st): State<AppState>, headers: HeaderMap) -> Response {
     }
 }
 
+/// 登录 CSRF 防护：现代浏览器跨站表单必带 `Sec-Fetch-Site: cross-site`，命中即拒绝。
+/// 刻意不比较 Host/Origin，兼容反代改写 Host 的部署；旧浏览器不带该头时放行
+/// （登录 CSRF 影响=证据污染，非凭据窃取，fail-open 可接受）。
+fn is_cross_site_form(headers: &HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"))
+}
+
 /// 壳页面表单提交入口：POST / 字段 t=token
 async fn index_submit(
     State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
+    if is_cross_site_form(&headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"code": 403, "msg": "cross-site form rejected", "data": null})),
+        )
+            .into_response();
+    }
+    let client_ip = peer.ip().to_canonical();
+    if TOKEN_LIMITER.blocked(client_ip) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many attempts, try again later",
+        )
+            .into_response();
+    }
     let token = form.get("t").map(|v| v.trim()).unwrap_or("");
     let valid = !token.is_empty()
         && sqlx::query_scalar::<_, i64>("SELECT id FROM users WHERE token = ? LIMIT 1")
@@ -821,6 +851,7 @@ async fn index_submit(
             .flatten()
             .is_some();
     if valid {
+        TOKEN_LIMITER.clear(client_ip);
         let sid = issue_page_session(token);
         let mut resp = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
         if let Ok(val) = page_cookie(&sid, PAGE_SESSION_TTL_SECS, st.cookie_secure).parse() {
@@ -828,6 +859,7 @@ async fn index_submit(
         }
         resp
     } else {
+        TOKEN_LIMITER.record_failure(client_ip);
         // 无效：跳回壳页并带错误标记（壳页清存储后重新弹窗）
         (StatusCode::SEE_OTHER, [(header::LOCATION, "/?e")]).into_response()
     }
@@ -840,8 +872,17 @@ struct TokenReq {
 
 async fn verify_token(
     State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     payload: Result<Json<TokenReq>, JsonRejection>,
 ) -> Response {
+    let client_ip = peer.ip().to_canonical();
+    if TOKEN_LIMITER.blocked(client_ip) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            err_resp(429, "Too many attempts, try again later"),
+        )
+            .into_response();
+    }
     let Json(req) = match payload {
         Ok(j) => j,
         Err(_) => return err_resp(400, "Invalid request body").into_response(),
@@ -855,6 +896,7 @@ async fn verify_token(
         .await;
     match row {
         Ok(Some((subdomain,))) => {
+            TOKEN_LIMITER.clear(client_ip);
             // 校验通过即建立页面会话，后续 GET / 下发完整页面
             let sid = issue_page_session(&req.token);
             let mut resp = ok_resp(json!({
@@ -868,7 +910,8 @@ async fn verify_token(
             resp
         }
         Ok(None) => {
-            // 失败加少量延迟，提高穷举 token 的成本
+            TOKEN_LIMITER.record_failure(client_ip);
+            // 失败加少量延迟 + 失败计数限流，提高穷举 token 的成本
             tokio::time::sleep(Duration::from_millis(150)).await;
             Json(json!({"code": 401, "msg": "Invalid token", "data": null})).into_response()
         }
@@ -1250,6 +1293,24 @@ async fn bulk_verify_http(
 
 // ---------- HTTP 打点捕获（fallback 与管理后台错误路径共用） ----------
 
+/// 打点报文脱敏：Cookie 中的 dnsid 页面会话值替换为占位符，其余内容原样保留。
+/// 不脱敏时受害者被诱导访问打点路径，浏览器自动携带的会话会落入攻击者日志，
+/// 可被重放后从 GET / 换取受害者 API token（会话劫持）。
+fn redact_cookie_value(value: &str) -> String {
+    value
+        .split(';')
+        .map(|pair| {
+            let pair = pair.trim();
+            if pair.starts_with("dnsid=") {
+                "dnsid=<redacted>"
+            } else {
+                pair
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 fn format_request(method: &Method, uri: &Uri, headers: &HeaderMap, body: &[u8]) -> String {
     let mut out = format!(
         "{} {} HTTP/1.1\r\n",
@@ -1257,11 +1318,13 @@ fn format_request(method: &Method, uri: &Uri, headers: &HeaderMap, body: &[u8]) 
         uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/")
     );
     for (name, value) in headers {
-        out.push_str(&format!(
-            "{}: {}\r\n",
-            name.as_str(),
-            value.to_str().unwrap_or("")
-        ));
+        let text = value.to_str().unwrap_or("");
+        let text = if name.as_str() == "cookie" {
+            redact_cookie_value(text)
+        } else {
+            text.to_string()
+        };
+        out.push_str(&format!("{}: {}\r\n", name.as_str(), text));
     }
     out.push_str("\r\n");
     out.push_str(&String::from_utf8_lossy(body));
@@ -1646,6 +1709,18 @@ async fn delete_regular_user(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::E
 
 // ---------- 路由与启动 ----------
 
+/// 全局安全响应头：禁止嵌入 iframe（点击劫持），禁 MIME 嗅探
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res
+}
+
 fn build_router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/api/records", get(get_record_page))
@@ -1678,6 +1753,7 @@ fn build_router(state: AppState) -> Router {
         .merge(protected)
         .merge(admin_api)
         .fallback(capture_http)
+        .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
 
@@ -1725,6 +1801,7 @@ async fn main() -> Result<(), BoxError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderName;
 
     async fn test_pool() -> SqlitePool {
         let pool = SqlitePoolOptions::new()
@@ -2076,5 +2153,43 @@ mod tests {
         assert!(!us.is_empty(), "8.8.8.8 应有归属地, 实际为空");
         let cn = ip_location("114.114.114.114");
         assert!(!cn.is_empty(), "114.114.114.114 应有归属地, 实际为空");
+    }
+
+    #[test]
+    fn capture_dumps_redact_page_session_cookie() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            "theme=dark; dnsid=73caf3797b8d053780d01591b2393507; other=1"
+                .parse()
+                .unwrap(),
+        );
+        headers.insert(header::USER_AGENT, "curl/8.4".parse().unwrap());
+        let dump = format_request(
+            &Method::GET,
+            &"/attacker/pwn".parse().unwrap(),
+            &headers,
+            b"",
+        );
+        assert!(dump.contains("theme=dark; dnsid=<redacted>; other=1"));
+        assert!(!dump.contains("73caf379"), "dnsid 值不得落库");
+        assert!(dump.contains("curl/8.4"), "其他请求头不受影响");
+    }
+
+    #[test]
+    fn cross_site_form_posts_are_flagged() {
+        assert!(!is_cross_site_form(&HeaderMap::new())); // 非浏览器客户端放行
+        let mut same = HeaderMap::new();
+        same.insert(
+            HeaderName::from_static("sec-fetch-site"),
+            "same-origin".parse().unwrap(),
+        );
+        assert!(!is_cross_site_form(&same));
+        let mut cross = HeaderMap::new();
+        cross.insert(
+            HeaderName::from_static("sec-fetch-site"),
+            "Cross-Site".parse().unwrap(),
+        );
+        assert!(is_cross_site_form(&cross));
     }
 }
